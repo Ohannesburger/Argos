@@ -269,6 +269,7 @@ ST_BADGE_1P = 54
 ST_BADGE_3P = 55
 ST_BADGE_D2C = 56
 ST_OK_TEXT = 57
+ST_WARN_BAR = 58
 
 
 def _build_styles_xml() -> str:
@@ -282,7 +283,7 @@ def _build_styles_xml() -> str:
     <numFmt numFmtId="167" formatCode="0.0%"/>
     <numFmt numFmtId="168" formatCode="+0.0%;-0.0%;0.0%"/>
   </numFmts>
-  <fonts count="12">
+  <fonts count="13">
     <font><sz val="9.5"/><color rgb="FF1E293B"/><name val="Segoe UI"/></font>
     <font><b/><sz val="15"/><color rgb="FFFFFFFF"/><name val="Segoe UI"/></font>
     <font><sz val="9.5"/><color rgb="FFD9E2EC"/><name val="Segoe UI"/></font>
@@ -295,6 +296,7 @@ def _build_styles_xml() -> str:
     <font><b/><sz val="8.5"/><color rgb="FF475569"/><name val="Segoe UI"/></font>
     <font><b/><sz val="14"/><color rgb="FF1B365D"/><name val="Segoe UI"/></font>
     <font><sz val="8.5"/><color rgb="FF64748B"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="9.5"/><color rgb="FF92400E"/><name val="Segoe UI"/></font>
   </fonts>
   <fills count="13">
     <fill><patternFill patternType="none"/></fill>
@@ -345,7 +347,7 @@ def _build_styles_xml() -> str:
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="58">
+  <cellXfs count="59">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center" indent="1"/></xf>
     <xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center" indent="1"/></xf>
@@ -404,6 +406,7 @@ def _build_styles_xml() -> str:
     <xf numFmtId="0" fontId="5" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="5" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="8" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="12" fillId="10" borderId="3" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" indent="1" wrapText="1"/></xf>
   </cellXfs>
   <cellStyles count="1">
     <cellStyle name="Normal" xfId="0" builtinId="0"/>
@@ -418,6 +421,19 @@ class CellItem:
     value: Any
     style: int = ST_DEFAULT
     is_formula: bool = False
+    formula_val: Any = None
+
+
+def auto_row_height(text: Any, col_width: float, min_h: float = 19.0, line_h: float = 14.0) -> float:
+    """Wrap edilen hucreler icin metin uzunluguna gore dinamik satir yuksekligi hesaplar."""
+    s = str(text or "")
+    if not s:
+        return min_h
+    chars_per_line = max(int(col_width * 0.92), 10)
+    lines = 0
+    for part in s.splitlines() or [""]:
+        lines += max(1, math.ceil(len(part) / chars_per_line))
+    return max(min_h, lines * line_h + 5.0)
 
 
 class SheetBuilder:
@@ -442,19 +458,26 @@ class SheetBuilder:
     def set_col_widths(self, widths: Dict[int, float]) -> None:
         self.col_widths.update(widths)
 
-    def write(self, row: int, col: int, value: Any, style: int = ST_DEFAULT, is_formula: bool = False) -> None:
+    def write(self, row: int, col: int, value: Any, style: int = ST_DEFAULT, is_formula: bool = False, formula_val: Any = None) -> None:
         if row not in self.rows:
             self.rows[row] = []
         # Replace if same col exists
         items = self.rows[row]
         for i, it in enumerate(items):
             if it.col == col:
-                items[i] = CellItem(col=col, value=value, style=style, is_formula=is_formula)
+                items[i] = CellItem(col=col, value=value, style=style, is_formula=is_formula, formula_val=formula_val)
                 break
         else:
-            items.append(CellItem(col=col, value=value, style=style, is_formula=is_formula))
+            items.append(CellItem(col=col, value=value, style=style, is_formula=is_formula, formula_val=formula_val))
         if col > self._max_col_seen:
             self._max_col_seen = col
+
+    def write_formula(self, row: int, col: int, formula: str, style: int = ST_DEFAULT, cached_val: Any = None) -> None:
+        self.write(row, col, formula, style=style, is_formula=True, formula_val=cached_val)
+
+    @staticmethod
+    def auto_row_height(text: Any, col_width: float, min_h: float = 19.0, line_h: float = 14.0) -> float:
+        return auto_row_height(text, col_width, min_h=min_h, line_h=line_h)
 
     def merge(self, r1: int, c1: int, r2: int, c2: int, style: Optional[int] = None) -> None:
         if (r1, c1) == (r2, c2):
@@ -569,7 +592,16 @@ class SheetBuilder:
                 v = it.value
                 if it.is_formula:
                     ftext = xml_escape(clean_xml_text(v))
-                    parts.append(f'<c r="{ref}" s="{st}"><f>{ftext}</f></c>')
+                    fv = it.formula_val
+                    if fv is not None and isinstance(fv, (int, float)) and not isinstance(fv, bool):
+                        if math.isnan(fv) or math.isinf(fv):
+                            fv = 0
+                        parts.append(f'<c r="{ref}" s="{st}"><f>{ftext}</f><v>{fv}</v></c>')
+                    elif isinstance(fv, str):
+                        fvs = xml_escape(clean_xml_text(fv))
+                        parts.append(f'<c r="{ref}" s="{st}" t="str"><f>{ftext}</f><v>{fvs}</v></c>')
+                    else:
+                        parts.append(f'<c r="{ref}" s="{st}"><f>{ftext}</f></c>')
                 elif v is None or v == "":
                     if st != ST_DEFAULT:
                         parts.append(f'<c r="{ref}" s="{st}"/>')
@@ -652,7 +684,9 @@ class WorkbookWriter:
             ]
             for i, sh in enumerate(self.sheets, start=1):
                 wb_parts.append(f'<sheet name="{xml_escape(sh.name)}" sheetId="{i}" r:id="rId{i}"/>')
-            wb_parts.append("</sheets></workbook>")
+            wb_parts.append("</sheets>")
+            wb_parts.append('<calcPr calcId="191029" fullCalcOnLoad="1"/>')
+            wb_parts.append("</workbook>")
             z.writestr("xl/workbook.xml", "\n".join(wb_parts).encode("utf-8"))
 
             # xl/_rels/workbook.xml.rels

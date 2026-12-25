@@ -77,6 +77,11 @@ class SalesDB:
             )
             """
         )
+        # Tek seferlik migrasyon: eski takip arsivindeki 3P+D2C kayitlarini Hepsiburada_3P'den ayir
+        cur.execute(
+            "UPDATE daily_sales_lines SET channel_key = 'Eski_Arsiv_3P' "
+            "WHERE source_type = 'legacy_tracker' AND channel_key = 'Hepsiburada_3P'"
+        )
         self.conn.commit()
 
     def replace_qlik_day(
@@ -292,3 +297,33 @@ class SalesDB:
             "net_3p": float(row["net_3p"]),
             "net_d2c": float(row["net_d2c"]),
         }
+
+    def get_source_coverage(self, report_date: str) -> Dict[str, Any]:
+        rows = self.conn.execute(
+            "SELECT source_type, COUNT(*) AS cnt FROM daily_sales_lines WHERE report_date = ? GROUP BY source_type",
+            (report_date,),
+        ).fetchall()
+        counts = {r["source_type"]: int(r["cnt"]) for r in rows}
+        batches = self.conn.execute(
+            "SELECT batch_kind, updated_at FROM ingested_batches WHERE report_date = ?",
+            (report_date,),
+        ).fetchall()
+        batch_map = {r["batch_kind"]: r["updated_at"] for r in batches}
+        return {
+            "raw_qlik": counts.get("raw_qlik", 0),
+            "raw_entegra": counts.get("raw_entegra", 0),
+            "legacy_tracker": counts.get("legacy_tracker", 0),
+            "batches": batch_map,
+        }
+
+    def get_brand_totals(self, start_date: str, end_date: str) -> Dict[str, float]:
+        rows = self.conn.execute(
+            """
+            SELECT brand, COALESCE(SUM(net_sales), 0) AS net_sales
+            FROM daily_sales_lines
+            WHERE report_date >= ? AND report_date <= ?
+            GROUP BY brand
+            """,
+            (start_date, end_date),
+        ).fetchall()
+        return {r["brand"]: float(r["net_sales"]) for r in rows}

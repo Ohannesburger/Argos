@@ -2,6 +2,13 @@
 
 Format: `MAJOR.MINOR.PATCH`
 
+## v1.3.0 — 2026-12-25
+- **Günlük Odaklı Sadeleştirme:** Haftalık ve aylık raporlama şimdilik kaldırıldı (`Gunluk Rapor Olustur.bat` tek akış).
+- **Formüllü & Filtreli Excel:** Tüm özet, matris, trend, SRP, kanal ve ham veri tablolarında gerçek Excel `SUM`/`IF` formülleri (cached value + `fullCalcOnLoad="1"`), `AutoFilter` ve dinamik satır yüksekliği eklendi.
+- **SRP Analiz Özeti:** `04_SRP_Karsilastirma` sekmesine 4 KPI kartı, eşleşme yöntemi (`SKU` / `Üretici Kodu`) ve `AutoFilter` eklendi.
+- **Mail Tasarımı & Top 10:** Mail genişliği `740px` oldu; 0-satış kanalları kompakt özet satırına alındı; saf CSS 1P/3P/D2C dağılım barı, Marka tablosuna Pay (%) + Önceki Gün (DoD) ve **Top 10 SKU** (`KAMPANYA ALTI` rozetli) eklendi.
+- **Veri Güvenilirliği & Kalite:** Eksik kaynak (Qlik veya Entegra tek taraflı) uyarısı, `cli.py doctor` sağlık kontrolü, `config.json` şema doğrulaması, tek günlük Qlik cache düzeltmesi, eski arşiv `Eski_Arsiv_3P` ayrımı ve `unittest` test paketi eklendi.
+
 ## v1.2.1 — 2026-12-25
 - Marka ve SKU portföy kuralları yapılandırma tabanlı hale getirildi.
 - `VERSION.txt`, `CHANGELOG.md` ve temiz `.gitignore` şablonu eklendi.

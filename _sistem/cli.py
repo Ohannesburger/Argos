@@ -1,16 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-Argos Gunluk / Haftalik / Aylik E-Ticaret Satis Raporu CLI Orkestratoru.
+Argos Gunluk E-Ticaret Satis Raporu CLI Orkestratoru.
 Klasor yapisi:
   <root>/Ham/                         -> Gelen kutusu (otomatik Ay/Gun/Ham/ icine tasinir)
   <root>/<YYYY-MM AyAdi>/<GG>/Ham/    -> Gunluk ham dosyalar
   <root>/<YYYY-MM AyAdi>/<GG>/        -> Gunluk rapor ciktilari (.xlsx, .eml, .html)
-  <root>/<YYYY-MM AyAdi>/             -> Haftalik ve Aylik rapor ciktilari
 """
 from __future__ import annotations
 
 import argparse
-import calendar
 import datetime as dt
 import json
 import os
@@ -34,6 +32,7 @@ from ingest import (
 )
 from report_email import generate_email_outputs
 from report_excel import build_report_data, generate_excel_report
+from srp import find_srp_file, load_srp_catalog
 from xlsx_engine import tr_fold
 
 MONTH_FOLDER_TR = {
@@ -52,10 +51,64 @@ MONTH_FOLDER_TR = {
 }
 
 
+class ConfigError(RuntimeError):
+    """Yapilandirma dosyasi eksik veya gecersiz oldugunda firlatilir."""
+
+
+def validate_config(config: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """config.json semasini dogrular; (errors, warnings) dondurur."""
+    errors: List[str] = []
+    warnings: List[str] = []
+
+    for req_key in ("fixed_channels", "core_active_brands", "qlik_1p_rules"):
+        if req_key not in config:
+            errors.append(f"Zorunlu anahtar eksik: '{req_key}'")
+
+    if "fixed_channels" in config and not isinstance(config["fixed_channels"], list):
+        errors.append("'fixed_channels' bir liste olmalidir.")
+
+    if "entegra_brand_rules" not in config:
+        warnings.append("'entegra_brand_rules' tanimli degil; Entegra marka eslestirmesi yalnizca 'brand_aliases' ile yapilacak.")
+
+    qlik = config.get("qlik_1p_rules", {})
+    if isinstance(qlik, dict):
+        for legacy_key in ("ezviz_allow_skus", "ezviz_known_excluded_skus"):
+            if legacy_key in qlik:
+                warnings.append(
+                    f"Eski sema anahtari tespit edildi ('qlik_1p_rules.{legacy_key}'). "
+                    f"Guncel semada 'sku_allowlist_brands' kullanilmalidir."
+                )
+        if not any(k in qlik for k in ("full_owned_brands", "category_filtered_brands", "sku_allowlist_brands")):
+            warnings.append(
+                "'qlik_1p_rules' icinde marka portfoy kurallari ('full_owned_brands', "
+                "'category_filtered_brands', 'sku_allowlist_brands') bos gorunuyor."
+            )
+    else:
+        errors.append("'qlik_1p_rules' bir nesne (dict) olmalidir.")
+
+    return errors, warnings
+
+
 def load_config(root_dir: Path) -> Dict[str, Any]:
     cfg_path = root_dir / "_sistem" / "config.json"
-    with open(cfg_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    if not cfg_path.is_file():
+        raise ConfigError(
+            f"[HATA] Yapilandirma dosyasi bulunamadi: {cfg_path}\n"
+            f"Cozum: '_sistem/config.example.json' dosyasini '_sistem/config.json' olarak kopyalayip "
+            f"kendi marka, kanal ve e-posta ayarlarinizi girin."
+        )
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"[HATA] config.json gecerli bir JSON degil ({exc}).") from exc
+
+    errors, warnings = validate_config(cfg)
+    for w in warnings:
+        print(f"[UYARI] {w}")
+    if errors:
+        raise ConfigError("[HATA] config.json sema dogrulamasi basarisiz:\n  - " + "\n  - ".join(errors))
+    return cfg
 
 
 def find_or_create_month_dir(root_dir: Path, year: int, month: int) -> Path:
@@ -218,11 +271,17 @@ def _print_console_summary(data: Dict[str, Any], xlsx_path: Path, eml_path: Path
     print("-" * 68)
     print(f"  Excel       : {xlsx_path}")
     print(f"  Mail Taslak : {eml_path}")
+    for msg in data.get("missing_sources", []):
+        print(f"  [UYARI]     : {msg}")
     print("=" * 68 + "\n")
 
 
 def run_daily(root_dir: Path, date_arg: Optional[str], open_exp: bool) -> int:
-    config = load_config(root_dir)
+    try:
+        config = load_config(root_dir)
+    except ConfigError as exc:
+        print(str(exc))
+        return 1
     db = SalesDB(root_dir / "_sistem" / "satis_hafiza.sqlite")
     try:
         moved_dates = _move_inbox_files_if_any(root_dir, db, config)
@@ -266,91 +325,61 @@ def run_daily(root_dir: Path, date_arg: Optional[str], open_exp: bool) -> int:
         db.close()
 
 
-def run_weekly(root_dir: Path, end_date_arg: Optional[str], open_exp: bool) -> int:
-    config = load_config(root_dir)
-    db = SalesDB(root_dir / "_sistem" / "satis_hafiza.sqlite")
-    try:
-        moved_dates = _move_inbox_files_if_any(root_dir, db, config)
-        sync_all_day_ham_folders(root_dir, db, config)
+def run_doctor(root_dir: Path) -> int:
+    print("\n=== ARGOS SİSTEM SAĞLIK KONTROLÜ (DOCTOR) ===")
+    print(f"Python Sürümü : {sys.version.split()[0]}")
+    print(f"Kök Dizin     : {root_dir}")
+    ok = True
 
-        ref_str = end_date_arg or (moved_dates[-1] if moved_dates else None) or db.get_latest_date(prefer_raw=True)
-        if not ref_str:
-            print("[HATA] Haftalık rapor için veri bulunamadı.")
-            return 1
+    # 1. Config
+    cfg_path = root_dir / "_sistem" / "config.json"
+    if not cfg_path.is_file():
+        print(f"[EKSİK] config.json bulunamadı: {cfg_path}")
+        print("        Çözüm: '_sistem/config.example.json' dosyasını '_sistem/config.json' olarak kopyalayın.")
+        ok = False
+    else:
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            errs, warns = validate_config(cfg)
+            if errs:
+                ok = False
+                for e in errs:
+                    print(f"[HATA] config.json: {e}")
+            else:
+                print(f"[OK] config.json şeması geçerli (Başlık: {cfg.get('report_title_prefix', 'Argos')})")
+            for w in warns:
+                print(f"[UYARI] config.json: {w}")
+        except Exception as exc:
+            ok = False
+            print(f"[HATA] config.json okunamadı: {exc}")
 
-        # Akilli takvim haftasi: Pazartesi - Pazar (orn. 21-27 Aralik)
-        d_ref = dt.date.fromisoformat(ref_str)
-        d_start = d_ref - dt.timedelta(days=d_ref.weekday())   # Pazartesi
-        d_end = d_start + dt.timedelta(days=6)                 # Pazar
-        p_start = d_start - dt.timedelta(days=7)               # Onceki hafta Pazartesi
-        p_end = d_start - dt.timedelta(days=1)                 # Onceki hafta Pazar
+    # 2. SQLite
+    db_path = root_dir / "_sistem" / "satis_hafiza.sqlite"
+    if not db_path.is_file():
+        print(f"[BİLGİ] Veritabanı henüz oluşturulmamış ({db_path}); ilk raporda otomatik kurulacak.")
+    else:
+        db = SalesDB(db_path)
+        try:
+            row = db.conn.execute("SELECT COUNT(*), MIN(report_date), MAX(report_date) FROM daily_sales_lines").fetchone()
+            latest_raw = db.get_latest_date(prefer_raw=True)
+            print(f"[OK] SQLite: {row[0]} satır | Tarih aralığı: {row[1]} .. {row[2]} | Son ham veri: {latest_raw or '-'}")
+        finally:
+            db.close()
 
-        month_dir = find_or_create_month_dir(root_dir, d_end.year, d_end.month)
-        weekly_dir = month_dir / "Haftalik Raporlar"
-        weekly_dir.mkdir(parents=True, exist_ok=True)
+    # 3. SRP Referans
+    srp_path = find_srp_file(root_dir)
+    if srp_path is None:
+        print("[BİLGİ] _sistem/Referans/ altında SRP dosyası bulunamadı (opsiyonel).")
+    else:
+        cat = load_srp_catalog(srp_path)
+        print(f"[OK] SRP Referans: {srp_path.name} ({len(cat.get('by_sku', {}))} SKU)")
 
-        data = build_report_data("weekly", d_start.isoformat(), d_end.isoformat(), p_start.isoformat(), p_end.isoformat(), db, config)
-        stem = f"Haftalik_Satis_Raporu_{d_start.isoformat()}_{d_end.isoformat()}"
-        xlsx_path = weekly_dir / f"{stem}.xlsx"
-        eml_path = weekly_dir / f"{stem}_Mail_Taslak.eml"
-        html_path = weekly_dir / f"{stem}_Onizleme.html"
-
-        generate_excel_report(data, xlsx_path)
-        generate_email_outputs(data, config, xlsx_path, eml_path, html_path)
-        _print_console_summary(data, xlsx_path, eml_path)
-        _open_folder_if_requested(weekly_dir, open_exp)
-        return 0
-    finally:
-        db.close()
-
-
-def run_monthly(root_dir: Path, month_arg: Optional[str], open_exp: bool) -> int:
-    config = load_config(root_dir)
-    db = SalesDB(root_dir / "_sistem" / "satis_hafiza.sqlite")
-    try:
-        moved_dates = _move_inbox_files_if_any(root_dir, db, config)
-        sync_all_day_ham_folders(root_dir, db, config)
-
-        if month_arg:
-            y, mo = [int(x) for x in month_arg.split("-")]
-            d_start = dt.date(y, mo, 1)
-            max_day = calendar.monthrange(y, mo)[1]
-            avail = db.get_available_dates(d_start.isoformat(), dt.date(y, mo, max_day).isoformat())
-            d_end = dt.date.fromisoformat(avail[-1]) if avail else dt.date(y, mo, max_day)
-        else:
-            ref_str = (moved_dates[-1] if moved_dates else None) or db.get_latest_date(prefer_raw=True)
-            if not ref_str:
-                print("[HATA] Aylık rapor için veri bulunamadı.")
-                return 1
-            d_end = dt.date.fromisoformat(ref_str)
-            d_start = dt.date(d_end.year, d_end.month, 1)
-
-        # Onceki ay ayni donem (MoM kiyaslama)
-        if d_start.month == 1:
-            py, pm = d_start.year - 1, 12
-        else:
-            py, pm = d_start.year, d_start.month - 1
-        p_max = calendar.monthrange(py, pm)[1]
-        p_start = dt.date(py, pm, 1)
-        p_end = dt.date(py, pm, min(d_end.day, p_max))
-
-        month_dir = find_or_create_month_dir(root_dir, d_end.year, d_end.month)
-        monthly_dir = month_dir / "Aylik Raporlar"
-        monthly_dir.mkdir(parents=True, exist_ok=True)
-
-        data = build_report_data("monthly", d_start.isoformat(), d_end.isoformat(), p_start.isoformat(), p_end.isoformat(), db, config)
-        stem = f"Aylik_Satis_Raporu_{d_end.year}-{d_end.month:02d}"
-        xlsx_path = monthly_dir / f"{stem}.xlsx"
-        eml_path = monthly_dir / f"{stem}_Mail_Taslak.eml"
-        html_path = monthly_dir / f"{stem}_Onizleme.html"
-
-        generate_excel_report(data, xlsx_path)
-        generate_email_outputs(data, config, xlsx_path, eml_path, html_path)
-        _print_console_summary(data, xlsx_path, eml_path)
-        _open_folder_if_requested(monthly_dir, open_exp)
-        return 0
-    finally:
-        db.close()
+    # 4. Ham/ Gelen Kutusu
+    inbox_files = list_raw_xlsx_files(root_dir / "Ham")
+    print(f"[BİLGİ] Ham/ gelen kutusu: {len(inbox_files)} bekleyen .xlsx dosyası")
+    print("============================================\n")
+    return 0 if ok else 1
 
 
 def run_seed_legacy(root_dir: Path, xlsx_arg: str, year: int) -> int:
@@ -379,13 +408,7 @@ def main() -> int:
     p_d.add_argument("--date", default=None, help="Rapor tarihi (YYYY-MM-DD)")
     p_d.add_argument("--open-explorer", action="store_true")
 
-    p_w = sub.add_parser("weekly", help="Son 7 günlük haftalık rapor oluştur")
-    p_w.add_argument("--end-date", default=None, help="Bitiş tarihi (YYYY-MM-DD)")
-    p_w.add_argument("--open-explorer", action="store_true")
-
-    p_m = sub.add_parser("monthly", help="Aylık rapor oluştur")
-    p_m.add_argument("--month", default=None, help="Ay (YYYY-MM)")
-    p_m.add_argument("--open-explorer", action="store_true")
+    sub.add_parser("doctor", help="Sistem, config, SQLite ve SRP sağlık kontrolü")
 
     p_s = sub.add_parser("seed-legacy", help="Eski 2026 Online Satış Aylık Takip.xlsx dosyasından geçmiş yükle")
     p_s.add_argument("xlsx_path", help="Eski takip Excel dosya yolu")
@@ -394,10 +417,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.cmd == "daily":
         return run_daily(root_dir, args.date, args.open_explorer)
-    if args.cmd == "weekly":
-        return run_weekly(root_dir, args.end_date, args.open_explorer)
-    if args.cmd == "monthly":
-        return run_monthly(root_dir, args.month, args.open_explorer)
+    if args.cmd == "doctor":
+        return run_doctor(root_dir)
     if args.cmd == "seed-legacy":
         return run_seed_legacy(root_dir, args.xlsx_path, args.year)
     return 1

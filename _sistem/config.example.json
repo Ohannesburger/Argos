@@ -1,5 +1,6 @@
 {
   "report_title_prefix": "E-Ticaret Satış Raporu",
+  "hide_empty_channel_sheets": false,
   "email": {
     "from": "Raporlama <raporlama@example.com>",
     "to": [

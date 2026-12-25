@@ -523,7 +523,7 @@ def ingest_raw_folder(folder: Path, db, config: Dict[str, Any], force: bool = Fa
 
     qlik_dates_written: List[str] = []
     for ds, (_, lines, audits) in sorted(qlik_chosen_lines.items()):
-        if not force and db.get_batch_sig(ds, "raw_qlik") == qlik_sig and len(qlik_chosen_lines) > 1:
+        if not force and db.get_batch_sig(ds, "raw_qlik") == qlik_sig:
             continue
         db.replace_qlik_day(ds, lines, audits, source_sig=qlik_sig)
         qlik_dates_written.append(ds)
@@ -619,7 +619,7 @@ def seed_legacy_tracker(xlsx_path: Path, db, year: int = 2026) -> Dict[str, Any]
                 parsed_lines.append({
                     "report_date": ds,
                     "model_group": "3P Pazaryeri",
-                    "channel_key": "Hepsiburada_3P",
+                    "channel_key": "Eski_Arsiv_3P",
                     "sub_channel": "Eski Takip (3P+D2C Toplam)",
                     "seller": "Eski Takip Arşivi",
                     "brand": brand,

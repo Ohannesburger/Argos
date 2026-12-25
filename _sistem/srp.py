@@ -112,14 +112,16 @@ def load_srp_catalog(srp_path: Optional[Path]) -> Dict[str, Any]:
     }
 
 
-def match_srp_entry(catalog: Dict[str, Any], sku: str, product_name: str, brand: str = "") -> Optional[Dict[str, Any]]:
+def match_srp_with_method(
+    catalog: Dict[str, Any], sku: str, product_name: str, brand: str = ""
+) -> Tuple[Optional[Dict[str, Any]], str]:
     by_sku = catalog.get("by_sku", {})
     if not by_sku:
-        return None
+        return None, ""
 
     sku_u = (sku or "").strip().upper()
     if sku_u in by_sku:
-        return by_sku[sku_u]
+        return by_sku[sku_u], "SKU"
 
     # Uretici kodu ile eslestirme (Qlik HBCV... urunlerinde isimde A1723311 / 27G64 / DP2C gibi kodlar gecer)
     hay = tr_fold(f"{sku} {product_name}")
@@ -130,8 +132,13 @@ def match_srp_entry(catalog: Dict[str, Any], sku: str, product_name: str, brand:
             continue
         mf = tr_fold(mfg_u)
         if re.search(rf"(?<![a-z0-9]){re.escape(mf)}(?![a-z0-9])", hay):
-            return ent
-    return None
+            return ent, "Üretici Kodu"
+    return None, ""
+
+
+def match_srp_entry(catalog: Dict[str, Any], sku: str, product_name: str, brand: str = "") -> Optional[Dict[str, Any]]:
+    ent, _ = match_srp_with_method(catalog, sku, product_name, brand)
+    return ent
 
 
 def build_srp_comparison(period_lines: List[Dict[str, Any]], catalog: Dict[str, Any], ch_meta: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -167,7 +174,7 @@ def build_srp_comparison(period_lines: List[Dict[str, Any]], catalog: Dict[str, 
         if rec["qty"] <= 0 or rec["gross_sales"] <= 0:
             continue
         osf_gross = rec["gross_sales"] / rec["qty"]
-        ent = match_srp_entry(catalog, rec["sku"], rec["product_name"], rec["brand"])
+        ent, method = match_srp_with_method(catalog, rec["sku"], rec["product_name"], rec["brand"])
         reg_srp = ent["regular_srp"] if ent else None
         camp_srp = ent["campaign_srp"] if ent else None
         reg_pct = ((osf_gross - reg_srp) / reg_srp) if reg_srp else None
@@ -189,6 +196,7 @@ def build_srp_comparison(period_lines: List[Dict[str, Any]], catalog: Dict[str, 
                 **rec,
                 "osf_gross": osf_gross,
                 "srp_sku": ent["sku"] if ent else "",
+                "match_method": method if ent else "-",
                 "regular_srp": reg_srp,
                 "reg_pct": reg_pct,
                 "campaign_srp": camp_srp,

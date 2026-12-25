@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-Kurumsal cok sekmeli Excel rapor ureticisi (Gunluk / Haftalik / Aylik).
-Tum sabit ana kanallar satis 0 olsa bile ozet tabloda ve kendi sekmesinde her zaman yer alir.
+Kurumsal cok sekmeli, formullu ve filtreli Excel rapor ureticisi (Gunluk Odak).
+Tum sabit ana kanallar satis 0 olsa bile ozet tabloda yer alir; toplamlar ve oranlar gercek Excel formulleriyle yazilir.
 """
 from __future__ import annotations
 
@@ -66,8 +66,11 @@ from xlsx_engine import (
     ST_TL_MUTED,
     ST_TL_TOTAL,
     ST_TL_ZEBRA,
+    ST_WARN_BAR,
     SheetBuilder,
     WorkbookWriter,
+    auto_row_height,
+    col_letter,
 )
 
 MONTH_NAMES_TR = {
@@ -94,16 +97,20 @@ def _safe_div(num: float, den: float) -> Optional[float]:
     return num / den
 
 
-def _osf_val(gross: float, qty: float) -> Any:
-    if not qty:
-        return "-"
-    return round(gross / qty, 2)
-
-
 def _fmt_tl_short(val: float) -> str:
     sign = "-" if val < 0 else ""
     s = f"{abs(val):,.0f}".replace(",", ".")
     return f"{sign}₺{s}"
+
+
+def _fmt_int_tr(val: float) -> str:
+    return f"{val:,.0f}".replace(",", ".")
+
+
+def _fmt_pct_tr(val: float, signed: bool = False) -> str:
+    if signed:
+        return f"{val * 100:+.1f}%".replace(".", ",")
+    return f"%{val * 100:.1f}".replace(".", ",")
 
 
 def _active_brands_list(config: Dict[str, Any], period_lines: Sequence[Dict[str, Any]], mtd_lines: Sequence[Dict[str, Any]]) -> List[str]:
@@ -136,10 +143,35 @@ def build_report_data(
     period_lines = db.get_lines(start_date, end_date)
     mtd_lines = db.get_lines(month_start, end_date)
     prev_totals = db.get_totals(prev_start, prev_end)
+    prev_brand_nets = db.get_brand_totals(prev_start, prev_end) if hasattr(db, "get_brand_totals") else {}
     audits = db.get_audits(start_date, end_date)
+
+    # Veri tamligi & kaynak kontrolu
+    cov = db.get_source_coverage(end_date) if hasattr(db, "get_source_coverage") else {"raw_qlik": 0, "raw_entegra": 0, "legacy_tracker": 0, "batches": {}}
+    has_raw_1p = cov["raw_qlik"] > 0 or ("raw_qlik" in cov.get("batches", {}))
+    has_raw_3p = cov["raw_entegra"] > 0 or ("raw_entegra" in cov.get("batches", {}))
+    has_legacy = cov["legacy_tracker"] > 0
+    missing_sources: List[str] = []
+    if has_raw_1p and not has_raw_3p and not has_legacy:
+        missing_sources.append("Entegra (3P + D2C) ham dosyası bu gün için henüz işlenmedi — rakamlar yalnızca 1P Retail'i içerir.")
+    elif has_raw_3p and not has_raw_1p and not has_legacy:
+        missing_sources.append("Qlik (HB 1P Retail) ham dosyası bu gün için henüz işlenmedi — rakamlar yalnızca 3P + D2C'yi içerir.")
+
+    if has_raw_1p and has_raw_3p:
+        source_summary = "Ham Dosya (Qlik 1P + Entegra 3P/D2C)"
+    elif has_raw_1p:
+        source_summary = "Ham Dosya (Yalnızca Qlik 1P)"
+    elif has_raw_3p:
+        source_summary = "Ham Dosya (Yalnızca Entegra 3P/D2C)"
+    elif has_legacy:
+        source_summary = "Eski Takip Arşivi"
+    else:
+        source_summary = "Kayıt Yok"
 
     fixed_channels = config.get("fixed_channels", [])
     ch_meta = {ch["key"]: ch for ch in fixed_channels}
+    ch_meta["Eski_Arsiv_3P"] = {"key": "Eski_Arsiv_3P", "label": "Eski Takip Arşivi (3P+D2C)", "short_label": "Arşiv 3P"}
+    ch_meta["Diger_Kanallar"] = {"key": "Diger_Kanallar", "label": "Diğer Kanallar", "short_label": "Diğer"}
     brands = _active_brands_list(config, period_lines, mtd_lines)
 
     # Donem toplamlari
@@ -183,11 +215,14 @@ def build_report_data(
         ch_mtd_site_net[(ln["channel_key"], ln["seller"])] += ln["net_sales"]
 
     has_other_channel = any(x["channel_key"] == "Diger_Kanallar" for x in period_lines)
+    has_legacy_channel = any(x["channel_key"] == "Eski_Arsiv_3P" for x in period_lines)
     channel_rows: List[Dict[str, Any]] = []
     for model_name in ("1P Retail", "3P Pazaryeri", "D2C Online"):
         group_chs = [ch for ch in fixed_channels if ch["model"] == model_name]
         if model_name == "3P Pazaryeri" and has_other_channel:
             group_chs.append({"key": "Diger_Kanallar", "label": "Diğer Kanallar", "model": "3P Pazaryeri", "sheet": "Diger_Kanallar"})
+        if model_name == "3P Pazaryeri" and has_legacy_channel:
+            group_chs.append({"key": "Eski_Arsiv_3P", "label": "Eski Takip Arşivi (3P+D2C)", "model": "3P Pazaryeri", "sheet": "Eski_Arsiv_3P"})
         for ch in group_chs:
             ck = ch["key"]
             c_lines = [x for x in period_lines if x["channel_key"] == ck]
@@ -254,7 +289,7 @@ def build_report_data(
                     "is_zero": (q == 0 and n == 0),
                 })
 
-    # Marka ozeti (1P vs 3P+D2C + MTD + MTG)
+    # Marka ozeti (1P vs 3P+D2C + MTD + MTG + DoD)
     brand_rows: List[Dict[str, Any]] = []
     for b in brands:
         bl_p = [x for x in period_lines if x["brand"] == b]
@@ -278,6 +313,9 @@ def build_report_data(
         b_mtd_q = sum(x["qty"] for x in bl_m)
         b_mtg_n = (b_mtd_n / elapsed_days) * days_in_month if elapsed_days > 0 else 0.0
 
+        prev_b_n = prev_brand_nets.get(b, 0.0)
+        b_delta = _safe_div(b_tot_n - prev_b_n, abs(prev_b_n)) if prev_b_n else None
+
         brand_rows.append({
             "brand": b,
             "qty_1p": b_1p_q,
@@ -289,8 +327,11 @@ def build_report_data(
             "qty_tot": b_tot_q,
             "net_tot": b_tot_n,
             "gross_tot": b_tot_g,
+            "share": _safe_div(b_tot_n, tot_net) or 0.0,
             "share_1p": _safe_div(b_1p_n, b_tot_n) if b_tot_n > 0 else None,
             "osf": _safe_div(b_tot_g, b_tot_q),
+            "prev_net": prev_b_n,
+            "delta_net": b_delta,
             "mtd_1p_net": b_mtd_1p_n,
             "mtd_3p_net": b_mtd_3p_n,
             "mtd_net": b_mtd_n,
@@ -299,11 +340,18 @@ def build_report_data(
         })
     brand_rows.sort(key=lambda r: (-r["net_tot"], -r["mtd_net"], r["brand"]))
 
+    # SRP (KDV Dahil OSF vs Regular / Kampanya SRP oransal fark)
+    srp_path = find_srp_file(Path(__file__).resolve().parent.parent)
+    srp_catalog = load_srp_catalog(srp_path)
+    srp_rows = build_srp_comparison(period_lines, srp_catalog, ch_meta) if srp_catalog["by_sku"] else []
+    srp_by_key = {(s["brand"], s["channel_key"], s["seller"], s["sku"]): s for s in srp_rows}
+
     # Top SKU (donem)
     sku_agg: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
     for x in period_lines:
         k = (x["brand"], x["channel_key"], x["seller"], x["sku"])
         if k not in sku_agg:
+            srp_hit = srp_by_key.get(k)
             sku_agg[k] = {
                 "brand": x["brand"],
                 "channel_key": x["channel_key"],
@@ -314,6 +362,8 @@ def build_report_data(
                 "qty": 0.0,
                 "net": 0.0,
                 "gross": 0.0,
+                "srp_status": srp_hit["status"] if srp_hit else "",
+                "camp_pct": srp_hit["camp_pct"] if srp_hit else None,
             }
         sku_agg[k]["qty"] += x["qty"]
         sku_agg[k]["net"] += x["net_sales"]
@@ -357,29 +407,16 @@ def build_report_data(
         if dnt != 0:
             prev_day_net = dnt
 
-    # Mod etiketleri
     month_label = f"{MONTH_NAMES_TR[d_end.month]} {d_end.year}"
-    if mode == "daily":
-        mode_tr = "Günlük"
-        period_label = d_end.strftime("%d.%m.%Y")
-        prev_label = "Önceki Gün"
-    elif mode == "weekly":
-        mode_tr = "Haftalık"
-        period_label = f"{d_start.strftime('%d.%m.%Y')} - {d_end.strftime('%d.%m.%Y')}"
-        prev_label = "Önceki 7 Gün"
-    else:
-        mode_tr = "Aylık"
-        period_label = f"{month_label} ({d_start.strftime('%d.%m')} - {d_end.strftime('%d.%m.%Y')})"
-        prev_label = "Önceki Ay"
-
-    # SRP (KDV Dahil OSF vs Regular / Kampanya SRP oransal fark)
-    srp_path = find_srp_file(Path(__file__).resolve().parent.parent)
-    srp_catalog = load_srp_catalog(srp_path)
-    srp_rows = build_srp_comparison(period_lines, srp_catalog, ch_meta) if srp_catalog["by_sku"] else []
+    mode_tr = "Günlük"
+    period_label = d_end.strftime("%d.%m.%Y")
+    prev_label = "Önceki Gün"
 
     return {
         "mode": mode,
         "mode_tr": mode_tr,
+        "report_title_prefix": config.get("report_title_prefix") or "Argos",
+        "hide_empty_channel_sheets": bool(config.get("hide_empty_channel_sheets", False)),
         "period_label": period_label,
         "prev_label": prev_label,
         "month_label": month_label,
@@ -422,8 +459,12 @@ def build_report_data(
         "audits": audits,
         "fixed_channels": fixed_channels,
         "has_other_channel": has_other_channel,
+        "has_legacy_channel": has_legacy_channel,
+        "missing_sources": missing_sources,
+        "source_summary": source_summary,
         "srp_rows": srp_rows,
         "srp_file_name": srp_path.name if srp_path else "",
+        "generated_sheets": [],
     }
 
 
@@ -436,15 +477,27 @@ def _write_kpi_card(sh: SheetBuilder, r_top: int, c_start: int, c_end: int, labe
     sh.merge(r_top + 2, c_start, r_top + 2, c_end, ST_KPI_SUB)
 
 
+def _tr_upper(text: str) -> str:
+    return str(text).replace("i", "İ").replace("ı", "I").upper()
+
+
 def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
     sh = wb.add_sheet("01_Yonetici_Ozeti", freeze_row=0, show_gridlines=False, tab_color="1B365D")
     total_cols = 12
-    title = f"ARGOS  |  {data['mode_tr'].upper()} E-TİCARET SATIŞ RAPORU"
+    prefix = _tr_upper(data.get("report_title_prefix") or "Argos")
+    title = f"{prefix}  |  {data['mode_tr'].upper()} E-TİCARET SATIŞ RAPORU"
     subtitle = (
         f"Dönem: {data['period_label']}   •   Ay İçi Kapsam: {data['month_label']} ({data['elapsed_days']}/{data['days_in_month']} gün)"
-        f"   •   Oluşturma: {dt.datetime.now().strftime('%d.%m.%Y %H:%M')}"
+        f"   •   Kaynak: {data.get('source_summary', '-')}   •   Oluşturma: {dt.datetime.now().strftime('%d.%m.%Y %H:%M')}"
     )
     r = sh.write_banner(title, subtitle, total_cols)
+
+    # Eksik kaynak uyari bandi
+    for msg in data.get("missing_sources", []):
+        sh.write(r, 1, f"⚠ VERİ TAMLIK UYARISI: {msg}", ST_WARN_BAR)
+        sh.merge(r, 1, r, total_cols, ST_WARN_BAR)
+        sh.set_row_height(r, 24)
+        r += 1
 
     # 4 KPI karti (her biri 3 sutun)
     sh.set_row_height(r, 17)
@@ -452,25 +505,24 @@ def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
     sh.set_row_height(r + 2, 18)
     delta_txt = ""
     if data["delta_net"] is not None:
-        pct_s = f"{data['delta_net']*100:+.1f}%".replace(".", ",")
-        delta_txt = f"  •  {data['prev_label']}: {pct_s}"
+        delta_txt = f"  •  {data['prev_label']}: {_fmt_pct_tr(data['delta_net'], signed=True)}"
     _write_kpi_card(
         sh, r, 1, 3,
         f"{data['mode_tr'].upper()} TOPLAM NET CİRO (KDV HARİÇ)",
         round(data["tot_net"], 2), ST_KPI_VAL_TL,
-        f"KDV D.: {_fmt_tl_short(data['tot_gross'])}  •  {data['tot_qty']:,.0f} Adet{delta_txt}".replace(",", "."),
+        f"KDV D.: {_fmt_tl_short(data['tot_gross'])}  •  {_fmt_int_tr(data['tot_qty'])} Adet{delta_txt}",
     )
     _write_kpi_card(
         sh, r, 4, 6,
         "1P RETAIL (HEPSİBURADA 1P)",
         round(data["net_1p"], 2), ST_KPI_VAL_TL,
-        f"Pay: %{data['share_1p']*100:.1f}  •  {data['qty_1p']:,.0f} Adet".replace(".", ","),
+        f"Pay: {_fmt_pct_tr(data['share_1p'])}  •  {_fmt_int_tr(data['qty_1p'])} Adet",
     )
     _write_kpi_card(
         sh, r, 7, 9,
         "3P PAZARYERİ + D2C ONLİNE",
         round(data["net_3p"] + data["net_d2c"], 2), ST_KPI_VAL_TL,
-        f"Pay: %{data['share_3p_d2c']*100:.1f}  •  3P: {_fmt_tl_short(data['net_3p'])}  |  D2C: {_fmt_tl_short(data['net_d2c'])}",
+        f"Pay: {_fmt_pct_tr(data['share_3p_d2c'])}  •  3P: {_fmt_tl_short(data['net_3p'])}  |  D2C: {_fmt_tl_short(data['net_d2c'])}",
     )
     _write_kpi_card(
         sh, r, 10, 12,
@@ -499,6 +551,10 @@ def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         ("3P Pazaryeri", "3P PAZARYERİ KANALLARI", ST_GRP_3P, ST_BADGE_3P),
         ("D2C Online", "D2C ONLİNE (WEB SİTELERİ)", ST_GRP_D2C, ST_BADGE_D2C),
     ]
+    # Genel toplam satir numarasini onceden hesapla (Pay formulleri icin)
+    grand_tot_row = r + sum(1 + len([x for x in data["channel_rows"] if x["model"] == gk]) + 1 for gk, _, _, _ in group_defs)
+    subtotal_rows: List[int] = []
+
     for g_key, g_title, g_style, badge_style in group_defs:
         sh.write(r, 1, g_title, g_style)
         sh.merge(r, 1, r, 9, g_style)
@@ -506,6 +562,7 @@ def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         r += 1
 
         g_rows = [x for x in data["channel_rows"] if x["model"] == g_key]
+        g_start = r
         for idx, cr in enumerate(g_rows):
             z = (idx % 2 == 1)
             if cr["is_zero"]:
@@ -515,49 +572,56 @@ def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
                 st_i = ST_INT_ZEBRA if z else ST_INT
                 st_tl = ST_TL_ZEBRA if z else ST_TL
                 st_p = ST_PCT_ZEBRA if z else ST_PCT
-            osf_out = round(cr["osf"], 2) if cr["osf"] is not None else "-"
+            osf_cached = round(cr["osf"], 2) if cr["osf"] is not None else "-"
             sh.write_row(
                 r,
-                [
-                    cr["model"], cr["channel_label"], cr["seller"],
-                    cr["qty"], round(cr["net"], 2), round(cr["gross"], 2),
-                    cr["share"], osf_out, round(cr["mtd_net"], 2),
-                ],
-                [badge_style if not cr["is_zero"] else ST_TEXT_MUTED, st_t, st_t, st_i, st_tl, st_tl, st_p, st_tl if osf_out != "-" else ST_TEXT_MUTED, st_tl],
+                [cr["model"], cr["channel_label"], cr["seller"], cr["qty"], round(cr["net"], 2), round(cr["gross"], 2)],
+                [badge_style if not cr["is_zero"] else ST_TEXT_MUTED, st_t, st_t, st_i, st_tl, st_tl],
                 height=19,
             )
+            sh.write_formula(r, 7, f"IF($E${grand_tot_row}=0,0,E{r}/$E${grand_tot_row})", st_p, cached_val=cr["share"])
+            sh.write_formula(r, 8, f'IF(D{r}=0,"-",F{r}/D{r})', st_tl if osf_cached != "-" else ST_TEXT_MUTED, cached_val=osf_cached)
+            sh.write(r, 9, round(cr["mtd_net"], 2), st_tl)
             r += 1
 
+        g_end = r - 1
         gq = sum(x["qty"] for x in g_rows)
         gn = sum(x["net"] for x in g_rows)
         gg = sum(x["gross"] for x in g_rows)
         gm = sum(x["mtd_net"] for x in g_rows)
         g_share = _safe_div(gn, data["tot_net"]) or 0.0
         g_osf = _safe_div(gg, gq)
-        sh.write_row(
-            r,
-            [
-                "", f"{g_key} Ara Toplam", "",
-                gq, round(gn, 2), round(gg, 2), g_share,
-                round(g_osf, 2) if g_osf is not None else "-", round(gm, 2),
-            ],
-            [ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TEXT, ST_SUBTOTAL_INT, ST_SUBTOTAL_TL, ST_SUBTOTAL_TL, ST_SUBTOTAL_PCT, ST_SUBTOTAL_TL if g_osf is not None else ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TL],
-            height=20,
-        )
+        g_osf_cached = round(g_osf, 2) if g_osf is not None else "-"
+
+        sh.write_row(r, ["", f"{g_key} Ara Toplam", ""], [ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TEXT], height=20)
+        if g_end >= g_start:
+            sh.write_formula(r, 4, f"SUM(D{g_start}:D{g_end})", ST_SUBTOTAL_INT, cached_val=gq)
+            sh.write_formula(r, 5, f"SUM(E{g_start}:E{g_end})", ST_SUBTOTAL_TL, cached_val=round(gn, 2))
+            sh.write_formula(r, 6, f"SUM(F{g_start}:F{g_end})", ST_SUBTOTAL_TL, cached_val=round(gg, 2))
+            sh.write_formula(r, 9, f"SUM(I{g_start}:I{g_end})", ST_SUBTOTAL_TL, cached_val=round(gm, 2))
+        else:
+            sh.write(r, 4, 0, ST_SUBTOTAL_INT)
+            sh.write(r, 5, 0, ST_SUBTOTAL_TL)
+            sh.write(r, 6, 0, ST_SUBTOTAL_TL)
+            sh.write(r, 9, 0, ST_SUBTOTAL_TL)
+        sh.write_formula(r, 7, f"IF($E${grand_tot_row}=0,0,E{r}/$E${grand_tot_row})", ST_SUBTOTAL_PCT, cached_val=g_share)
+        sh.write_formula(r, 8, f'IF(D{r}=0,"-",F{r}/D{r})', ST_SUBTOTAL_TL if g_osf is not None else ST_SUBTOTAL_TEXT, cached_val=g_osf_cached)
+        subtotal_rows.append(r)
         r += 1
 
     tot_osf = _safe_div(data["tot_gross"], data["tot_qty"])
-    sh.write_row(
-        r,
-        [
-            "TOPLAM", "GENEL TOPLAM (1P + 3P + D2C)", "",
-            data["tot_qty"], round(data["tot_net"], 2), round(data["tot_gross"], 2),
-            1.0 if data["tot_net"] else 0.0,
-            round(tot_osf, 2) if tot_osf is not None else "-", round(data["mtd_net"], 2),
-        ],
-        [ST_TEXT_TOTAL, ST_TEXT_TOTAL, ST_TEXT_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL, ST_PCT_TOTAL, ST_TL_TOTAL if tot_osf is not None else ST_TEXT_TOTAL, ST_TL_TOTAL],
-        height=23,
-    )
+    tot_osf_cached = round(tot_osf, 2) if tot_osf is not None else "-"
+    sh.write_row(r, ["TOPLAM", "GENEL TOPLAM (1P + 3P + D2C)", ""], [ST_TEXT_TOTAL, ST_TEXT_TOTAL, ST_TEXT_TOTAL], height=23)
+    for c_idx, c_let, c_st, c_val in (
+        (4, "D", ST_INT_TOTAL, data["tot_qty"]),
+        (5, "E", ST_TL_TOTAL, round(data["tot_net"], 2)),
+        (6, "F", ST_TL_TOTAL, round(data["tot_gross"], 2)),
+        (9, "I", ST_TL_TOTAL, round(data["mtd_net"], 2)),
+    ):
+        expr = "+".join(f"{c_let}{sr}" for sr in subtotal_rows)
+        sh.write_formula(r, c_idx, expr, c_st, cached_val=c_val)
+    sh.write_formula(r, 7, f"IF(E{r}=0,0,1)", ST_PCT_TOTAL, cached_val=1.0 if data["tot_net"] else 0.0)
+    sh.write_formula(r, 8, f'IF(D{r}=0,"-",F{r}/D{r})', ST_TL_TOTAL if tot_osf is not None else ST_TEXT_TOTAL, cached_val=tot_osf_cached)
     r += 2
 
     # TABLO 2: MARKA PERFORMANSI (1P vs 3P+D2C + MTD + MTG)
@@ -567,41 +631,36 @@ def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         "Toplam Adet", "Toplam Net Ciro", "KDV Dahil Ciro", "1P Payı (%)",
         "OSF (KDV D.)", "MTD Net Ciro", "MTG Tahmin (Net)",
     ]
-    sh.write_row(
-        r, headers2,
-        [ST_TH_LEFT] + [ST_TH_RIGHT] * 11,
-        height=26,
-    )
+    sh.write_row(r, headers2, [ST_TH_LEFT] + [ST_TH_RIGHT] * 11, height=26)
     r += 1
 
+    el = max(data["elapsed_days"], 1)
+    dim = data["days_in_month"]
+    b_start = r
     for idx, br in enumerate(data["brand_rows"]):
         z = (idx % 2 == 1)
         is_zero = (br["qty_tot"] == 0 and br["net_tot"] == 0 and br["mtd_net"] == 0)
-        st_t = ST_TEXT_MUTED if is_zero else (ST_TEXT_ZEBRA if z else ST_TEXT)
         st_i = ST_INT_MUTED if is_zero else (ST_INT_ZEBRA if z else ST_INT)
         st_tl = ST_TL_MUTED if is_zero else (ST_TL_ZEBRA if z else ST_TL)
         st_p = ST_PCT_MUTED if is_zero else (ST_PCT_ZEBRA if z else ST_PCT)
         sh_1p_val = br["share_1p"] if br["share_1p"] is not None else "-"
         osf_val = round(br["osf"], 2) if br["osf"] is not None else "-"
+
         sh.write_row(
             r,
-            [
-                br["brand"], br["qty_1p"], round(br["net_1p"], 2),
-                br["qty_3p"], round(br["net_3p"], 2),
-                br["qty_tot"], round(br["net_tot"], 2), round(br["gross_tot"], 2),
-                sh_1p_val, osf_val, round(br["mtd_net"], 2), round(br["mtg_net"], 2),
-            ],
-            [
-                ST_TEXT_BOLD if not is_zero else ST_TEXT_MUTED, st_i, st_tl, st_i, st_tl,
-                ST_INT_BOLD if not is_zero else ST_INT_MUTED,
-                ST_TL_BOLD if not is_zero else ST_TL_MUTED, st_tl,
-                st_p if sh_1p_val != "-" else ST_TEXT_MUTED,
-                st_tl if osf_val != "-" else ST_TEXT_MUTED,
-                st_tl, st_tl,
-            ],
+            [br["brand"], br["qty_1p"], round(br["net_1p"], 2), br["qty_3p"], round(br["net_3p"], 2)],
+            [ST_TEXT_BOLD if not is_zero else ST_TEXT_MUTED, st_i, st_tl, st_i, st_tl],
             height=19,
         )
+        sh.write_formula(r, 6, f"B{r}+D{r}", ST_INT_BOLD if not is_zero else ST_INT_MUTED, cached_val=br["qty_tot"])
+        sh.write_formula(r, 7, f"C{r}+E{r}", ST_TL_BOLD if not is_zero else ST_TL_MUTED, cached_val=round(br["net_tot"], 2))
+        sh.write(r, 8, round(br["gross_tot"], 2), st_tl)
+        sh.write_formula(r, 9, f'IF(G{r}=0,"-",C{r}/G{r})', st_p if sh_1p_val != "-" else ST_TEXT_MUTED, cached_val=sh_1p_val)
+        sh.write_formula(r, 10, f'IF(F{r}=0,"-",H{r}/F{r})', st_tl if osf_val != "-" else ST_TEXT_MUTED, cached_val=osf_val)
+        sh.write(r, 11, round(br["mtd_net"], 2), st_tl)
+        sh.write_formula(r, 12, f"IF({el}=0,0,K{r}/{el}*{dim})", st_tl, cached_val=round(br["mtg_net"], 2))
         r += 1
+    b_end = r - 1
 
     br_tot_1p_q = sum(x["qty_1p"] for x in data["brand_rows"])
     br_tot_1p_n = sum(x["net_1p"] for x in data["brand_rows"])
@@ -612,22 +671,28 @@ def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
     br_tot_g = sum(x["gross_tot"] for x in data["brand_rows"])
     br_tot_mtd = sum(x["mtd_net"] for x in data["brand_rows"])
     br_tot_mtg = sum(x["mtg_net"] for x in data["brand_rows"])
-    sh.write_row(
-        r,
-        [
-            "GENEL TOPLAM", br_tot_1p_q, round(br_tot_1p_n, 2), br_tot_3p_q, round(br_tot_3p_n, 2),
-            br_tot_q, round(br_tot_n, 2), round(br_tot_g, 2),
-            _safe_div(br_tot_1p_n, br_tot_n) or 0.0,
-            round(_safe_div(br_tot_g, br_tot_q), 2) if br_tot_q else "-",
-            round(br_tot_mtd, 2), round(br_tot_mtg, 2),
-        ],
-        [ST_TEXT_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL, ST_PCT_TOTAL, ST_TL_TOTAL if br_tot_q else ST_TEXT_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL],
-        height=23,
-    )
+
+    sh.write(r, 1, "GENEL TOPLAM", ST_TEXT_TOTAL)
+    sh.set_row_height(r, 23)
+    for c_idx, c_st, c_val in (
+        (2, ST_INT_TOTAL, br_tot_1p_q),
+        (3, ST_TL_TOTAL, round(br_tot_1p_n, 2)),
+        (4, ST_INT_TOTAL, br_tot_3p_q),
+        (5, ST_TL_TOTAL, round(br_tot_3p_n, 2)),
+        (6, ST_INT_TOTAL, br_tot_q),
+        (7, ST_TL_TOTAL, round(br_tot_n, 2)),
+        (8, ST_TL_TOTAL, round(br_tot_g, 2)),
+        (11, ST_TL_TOTAL, round(br_tot_mtd, 2)),
+        (12, ST_TL_TOTAL, round(br_tot_mtg, 2)),
+    ):
+        cl = col_letter(c_idx)
+        sh.write_formula(r, c_idx, f"SUM({cl}{b_start}:{cl}{b_end})" if b_end >= b_start else "0", c_st, cached_val=c_val)
+    sh.write_formula(r, 9, f'IF(G{r}=0,"-",C{r}/G{r})', ST_PCT_TOTAL, cached_val=_safe_div(br_tot_1p_n, br_tot_n) or 0.0)
+    sh.write_formula(r, 10, f'IF(F{r}=0,"-",H{r}/F{r})', ST_TL_TOTAL if br_tot_q else ST_TEXT_TOTAL, cached_val=round(_safe_div(br_tot_g, br_tot_q), 2) if br_tot_q else "-")
     r += 2
 
     # TABLO 3: TOP 15 SKU
-    r = sh.write_section_header(r, "3. DÖNEMİN EN ÇOK CİRO YAPAN İLK 15 ÜRÜNÜ (TOP 15 SKU)", 10)
+    r = sh.write_section_header(r, "3. GÜNÜN EN ÇOK CİRO YAPAN İLK 15 ÜRÜNÜ (TOP 15 SKU)", 10)
     sh.write_row(
         r,
         ["#", "Marka", "Kanal", "Satıcı / Mağaza", "SKU / Model No", "Ürün Adı", "Adet", "Net Ciro", "KDV Dahil", "OSF (KDV D.)"],
@@ -641,17 +706,28 @@ def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         st_i = ST_INT_ZEBRA if z else ST_INT
         st_tl = ST_TL_ZEBRA if z else ST_TL
         osf_s = round(_safe_div(sk["gross"], sk["qty"]), 2) if sk["qty"] else "-"
+        pname = sk["product_name"][:80]
         sh.write_row(
             r,
             [
                 idx, sk["brand"], sk["channel_label"], sk["seller"],
-                sk["sku"], sk["product_name"][:70], sk["qty"],
-                round(sk["net"], 2), round(sk["gross"], 2), osf_s,
+                sk["sku"], pname, sk["qty"],
+                round(sk["net"], 2), round(sk["gross"], 2),
             ],
-            [ST_TEXT_CENTER_ZEBRA if z else ST_TEXT_CENTER, st_t, st_t, st_t, st_t, ST_TEXT_WRAP_ZEBRA if z else ST_TEXT_WRAP, st_i, st_tl, st_tl, st_tl if osf_s != "-" else ST_TEXT_MUTED],
-            height=19,
+            [ST_TEXT_CENTER_ZEBRA if z else ST_TEXT_CENTER, st_t, st_t, st_t, st_t, ST_TEXT_WRAP_ZEBRA if z else ST_TEXT_WRAP, st_i, st_tl, st_tl],
+            height=auto_row_height(pname, 42.0),
         )
+        sh.write_formula(r, 10, f'IF(G{r}=0,"-",I{r}/G{r})', st_tl if osf_s != "-" else ST_TEXT_MUTED, cached_val=osf_s)
         r += 1
+
+    r += 1
+    sh.write(
+        r, 1,
+        f"Metodoloji: OSF = KDV Dahil Ciro / Net Adet  •  MTG = (MTD / {el} gün) × {dim} gün  •  Veri Kaynağı: {data.get('source_summary', '-')}",
+        ST_INFO_BAR,
+    )
+    sh.merge(r, 1, r, total_cols, ST_INFO_BAR)
+    sh.set_row_height(r, 22)
 
     sh.set_col_widths({
         1: 15.0, 2: 24.0, 3: 20.0, 4: 18.0, 5: 19.0, 6: 42.0,
@@ -664,6 +740,8 @@ def _write_matrix_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
     cols_chs = list(data["fixed_channels"])
     if data["has_other_channel"]:
         cols_chs.append({"key": "Diger_Kanallar", "short_label": "Diğer"})
+    if data.get("has_legacy_channel"):
+        cols_chs.append({"key": "Eski_Arsiv_3P", "short_label": "Arşiv 3P"})
     total_cols = 1 + len(cols_chs) + 3
 
     r = sh.write_banner(
@@ -675,6 +753,7 @@ def _write_matrix_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
     # Net Ciro Matrisi
     r = sh.write_section_header(r, "1. NET CİRO MATRİSİ (KDV HARİÇ, ₺)", total_cols)
     hdr = ["Marka"] + [ch.get("short_label", ch["key"]) for ch in cols_chs] + ["1P Toplam", "3P+D2C Toplam", "GENEL TOPLAM"]
+    hdr_row1 = r
     sh.write_row(r, hdr, [ST_TH_LEFT] + [ST_TH_RIGHT] * (total_cols - 1), height=25)
     r += 1
 
@@ -684,9 +763,16 @@ def _write_matrix_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         cell_net[(ln["brand"], ln["channel_key"])] += ln["net_sales"]
         cell_qty[(ln["brand"], ln["channel_key"])] += ln["qty"]
 
+    ch_1p_cols = [2 + i for i, ch in enumerate(cols_chs) if ch["key"] == "HB_1P_Retail"]
+    ch_3p_cols = [2 + i for i, ch in enumerate(cols_chs) if ch["key"] != "HB_1P_Retail"]
+    c_1p_tot = 2 + len(cols_chs)
+    c_3p_tot = 3 + len(cols_chs)
+    c_grand = 4 + len(cols_chs)
+
+    m1_start = r
     for idx, b in enumerate(data["brands"]):
         z = (idx % 2 == 1)
-        vals = [b]
+        vals: List[Any] = [b]
         sts = [ST_TEXT_BOLD]
         tot_1p = 0.0
         tot_3p = 0.0
@@ -698,32 +784,38 @@ def _write_matrix_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
                 tot_1p += v
             else:
                 tot_3p += v
-        vals.extend([round(tot_1p, 2), round(tot_3p, 2), round(tot_1p + tot_3p, 2)])
-        sts.extend([ST_TL_BOLD if tot_1p else ST_TL_MUTED, ST_TL_BOLD if tot_3p else ST_TL_MUTED, ST_TL_BOLD if (tot_1p + tot_3p) else ST_TL_MUTED])
         sh.write_row(r, vals, sts, height=19)
+        expr_1p = "+".join(f"{col_letter(c)}{r}" for c in ch_1p_cols) if ch_1p_cols else "0"
+        expr_3p = f"SUM({col_letter(ch_3p_cols[0])}{r}:{col_letter(ch_3p_cols[-1])}{r})" if ch_3p_cols else "0"
+        sh.write_formula(r, c_1p_tot, expr_1p, ST_TL_BOLD if tot_1p else ST_TL_MUTED, cached_val=round(tot_1p, 2))
+        sh.write_formula(r, c_3p_tot, expr_3p, ST_TL_BOLD if tot_3p else ST_TL_MUTED, cached_val=round(tot_3p, 2))
+        sh.write_formula(r, c_grand, f"{col_letter(c_1p_tot)}{r}+{col_letter(c_3p_tot)}{r}", ST_TL_BOLD if (tot_1p + tot_3p) else ST_TL_MUTED, cached_val=round(tot_1p + tot_3p, 2))
         r += 1
+    m1_end = r - 1
+    if m1_end >= m1_start:
+        sh.auto_filter = (hdr_row1, 1, m1_end, total_cols)
 
-    tot_vals: List[Any] = ["TOPLAM"]
-    tot_sts = [ST_TEXT_TOTAL]
-    gt_1p = 0.0
-    gt_3p = 0.0
-    for ch in cols_chs:
-        cv = round(sum(cell_net.get((b, ch["key"]), 0.0) for b in data["brands"]), 2)
-        tot_vals.append(cv)
-        tot_sts.append(ST_TL_TOTAL)
-        if ch["key"] == "HB_1P_Retail":
-            gt_1p += cv
+    sh.write(r, 1, "TOPLAM", ST_TEXT_TOTAL)
+    sh.set_row_height(r, 22)
+    for c_i in range(2, total_cols + 1):
+        cl = col_letter(c_i)
+        if c_i <= 1 + len(cols_chs):
+            ck = cols_chs[c_i - 2]["key"]
+            cv = round(sum(cell_net.get((b, ck), 0.0) for b in data["brands"]), 2)
+        elif c_i == c_1p_tot:
+            cv = round(sum(cell_net.get((b, "HB_1P_Retail"), 0.0) for b in data["brands"]), 2)
+        elif c_i == c_3p_tot:
+            cv = round(sum(cell_net.get((b, ch["key"]), 0.0) for b in data["brands"] for ch in cols_chs if ch["key"] != "HB_1P_Retail"), 2)
         else:
-            gt_3p += cv
-    tot_vals.extend([round(gt_1p, 2), round(gt_3p, 2), round(gt_1p + gt_3p, 2)])
-    tot_sts.extend([ST_TL_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL])
-    sh.write_row(r, tot_vals, tot_sts, height=22)
+            cv = round(sum(cell_net.get((b, ch["key"]), 0.0) for b in data["brands"] for ch in cols_chs), 2)
+        sh.write_formula(r, c_i, f"SUM({cl}{m1_start}:{cl}{m1_end})" if m1_end >= m1_start else "0", ST_TL_TOTAL, cached_val=cv)
     r += 2
 
     # Adet Matrisi
     r = sh.write_section_header(r, "2. ADET MATRİSİ (NET ADET)", total_cols)
     sh.write_row(r, hdr, [ST_TH_LEFT] + [ST_TH_RIGHT] * (total_cols - 1), height=25)
     r += 1
+    m2_start = r
     for idx, b in enumerate(data["brands"]):
         z = (idx % 2 == 1)
         vals = [b]
@@ -738,26 +830,29 @@ def _write_matrix_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
                 tot_1p += v
             else:
                 tot_3p += v
-        vals.extend([tot_1p, tot_3p, tot_1p + tot_3p])
-        sts.extend([ST_INT_BOLD if tot_1p else ST_INT_MUTED, ST_INT_BOLD if tot_3p else ST_INT_MUTED, ST_INT_BOLD if (tot_1p + tot_3p) else ST_INT_MUTED])
         sh.write_row(r, vals, sts, height=19)
+        expr_1p = "+".join(f"{col_letter(c)}{r}" for c in ch_1p_cols) if ch_1p_cols else "0"
+        expr_3p = f"SUM({col_letter(ch_3p_cols[0])}{r}:{col_letter(ch_3p_cols[-1])}{r})" if ch_3p_cols else "0"
+        sh.write_formula(r, c_1p_tot, expr_1p, ST_INT_BOLD if tot_1p else ST_INT_MUTED, cached_val=tot_1p)
+        sh.write_formula(r, c_3p_tot, expr_3p, ST_INT_BOLD if tot_3p else ST_INT_MUTED, cached_val=tot_3p)
+        sh.write_formula(r, c_grand, f"{col_letter(c_1p_tot)}{r}+{col_letter(c_3p_tot)}{r}", ST_INT_BOLD if (tot_1p + tot_3p) else ST_INT_MUTED, cached_val=tot_1p + tot_3p)
         r += 1
+    m2_end = r - 1
 
-    qtot_vals: List[Any] = ["TOPLAM"]
-    qtot_sts = [ST_TEXT_TOTAL]
-    gq_1p = 0.0
-    gq_3p = 0.0
-    for ch in cols_chs:
-        cv = sum(cell_qty.get((b, ch["key"]), 0.0) for b in data["brands"])
-        qtot_vals.append(cv)
-        qtot_sts.append(ST_INT_TOTAL)
-        if ch["key"] == "HB_1P_Retail":
-            gq_1p += cv
+    sh.write(r, 1, "TOPLAM", ST_TEXT_TOTAL)
+    sh.set_row_height(r, 22)
+    for c_i in range(2, total_cols + 1):
+        cl = col_letter(c_i)
+        if c_i <= 1 + len(cols_chs):
+            ck = cols_chs[c_i - 2]["key"]
+            cv = sum(cell_qty.get((b, ck), 0.0) for b in data["brands"])
+        elif c_i == c_1p_tot:
+            cv = sum(cell_qty.get((b, "HB_1P_Retail"), 0.0) for b in data["brands"])
+        elif c_i == c_3p_tot:
+            cv = sum(cell_qty.get((b, ch["key"]), 0.0) for b in data["brands"] for ch in cols_chs if ch["key"] != "HB_1P_Retail")
         else:
-            gq_3p += cv
-    qtot_vals.extend([gq_1p, gq_3p, gq_1p + gq_3p])
-    qtot_sts.extend([ST_INT_TOTAL, ST_INT_TOTAL, ST_INT_TOTAL])
-    sh.write_row(r, qtot_vals, qtot_sts, height=22)
+            cv = sum(cell_qty.get((b, ch["key"]), 0.0) for b in data["brands"] for ch in cols_chs)
+        sh.write_formula(r, c_i, f"SUM({cl}{m2_start}:{cl}{m2_end})" if m2_end >= m2_start else "0", ST_INT_TOTAL, cached_val=cv)
 
     widths = {1: 15.0}
     for i in range(2, total_cols + 1):
@@ -776,6 +871,7 @@ def _write_monthly_trend_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
     )
 
     r = sh.write_section_header(r, "1. GÜNLÜK 1P / 3P+D2C SATIŞ TRENDİ", 10)
+    hdr_r = r
     sh.write_row(
         r,
         ["Tarih", "Gün", "1P Adet", "1P Net Ciro", "3P+D2C Adet", "3P+D2C Net Ciro", "Toplam Adet", "Toplam Net Ciro", "KDV Dahil Ciro", "Günlük Değişim"],
@@ -784,6 +880,7 @@ def _write_monthly_trend_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
     )
     r += 1
 
+    t_start = r
     for idx, dt_row in enumerate(data["daily_trend"]):
         z = (idx % 2 == 1)
         is_zero = (dt_row["qty_tot"] == 0 and dt_row["net_tot"] == 0)
@@ -799,8 +896,6 @@ def _write_monthly_trend_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
                 dt_row["date_disp"], dt_row["weekday"],
                 dt_row["qty_1p"], round(dt_row["net_1p"], 2),
                 dt_row["qty_3p"], round(dt_row["net_3p"], 2),
-                dt_row["qty_tot"], round(dt_row["net_tot"], 2),
-                round(dt_row["gross_tot"], 2), d_out,
             ],
             [
                 ST_DATE_ZEBRA if z else ST_DATE,
@@ -809,14 +904,17 @@ def _write_monthly_trend_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
                 ST_TL_MUTED if is_zero else (ST_TL_ZEBRA if z else ST_TL),
                 ST_INT_MUTED if is_zero else (ST_INT_ZEBRA if z else ST_INT),
                 ST_TL_MUTED if is_zero else (ST_TL_ZEBRA if z else ST_TL),
-                ST_INT_BOLD if not is_zero else ST_INT_MUTED,
-                ST_TL_BOLD if not is_zero else ST_TL_MUTED,
-                ST_TL_MUTED if is_zero else (ST_TL_ZEBRA if z else ST_TL),
-                d_st,
             ],
             height=19,
         )
+        sh.write_formula(r, 7, f"C{r}+E{r}", ST_INT_BOLD if not is_zero else ST_INT_MUTED, cached_val=dt_row["qty_tot"])
+        sh.write_formula(r, 8, f"D{r}+F{r}", ST_TL_BOLD if not is_zero else ST_TL_MUTED, cached_val=round(dt_row["net_tot"], 2))
+        sh.write(r, 9, round(dt_row["gross_tot"], 2), ST_TL_MUTED if is_zero else (ST_TL_ZEBRA if z else ST_TL))
+        sh.write(r, 10, d_out, d_st)
         r += 1
+    t_end = r - 1
+    if t_end >= t_start:
+        sh.auto_filter = (hdr_r, 1, t_end, 10)
 
     el = max(data["elapsed_days"], 1)
     dim = data["days_in_month"]
@@ -828,33 +926,44 @@ def _write_monthly_trend_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
     nt_m = n1_m + n3_m
     gt_m = sum(x["gross_tot"] for x in data["daily_trend"])
 
-    sh.write_row(
-        r,
-        ["MTD TOPLAM", f"{el} gün", q1_m, round(n1_m, 2), q3_m, round(n3_m, 2), qt_m, round(nt_m, 2), round(gt_m, 2), ""],
-        [ST_TEXT_TOTAL, ST_TEXT_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL, ST_TEXT_TOTAL],
-        height=22,
-    )
-    r += 1
-    sh.write_row(
-        r,
-        ["GÜNLÜK ORT.", "-", round(q1_m / el, 1), round(n1_m / el, 2), round(q3_m / el, 1), round(n3_m / el, 2), round(qt_m / el, 1), round(nt_m / el, 2), round(gt_m / el, 2), ""],
-        [ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TEXT, ST_SUBTOTAL_INT, ST_SUBTOTAL_TL, ST_SUBTOTAL_INT, ST_SUBTOTAL_TL, ST_SUBTOTAL_INT, ST_SUBTOTAL_TL, ST_SUBTOTAL_TL, ST_SUBTOTAL_TEXT],
-        height=20,
-    )
-    r += 1
-    sh.write_row(
-        r,
-        ["MTG TAHMİN", f"{dim} gün", round(q1_m / el * dim, 0), round(n1_m / el * dim, 2), round(q3_m / el * dim, 0), round(n3_m / el * dim, 2), round(qt_m / el * dim, 0), round(nt_m / el * dim, 2), round(gt_m / el * dim, 2), ""],
-        [ST_TEXT_TOTAL, ST_TEXT_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL, ST_TEXT_TOTAL],
-        height=22,
-    )
-    r += 2
+    mtd_row = r
+    sh.write_row(r, ["MTD TOPLAM", f"{el} gün"], [ST_TEXT_TOTAL, ST_TEXT_TOTAL], height=22)
+    cols_meta = [
+        (3, ST_INT_TOTAL, ST_SUBTOTAL_INT, q1_m, 1),
+        (4, ST_TL_TOTAL, ST_SUBTOTAL_TL, round(n1_m, 2), 2),
+        (5, ST_INT_TOTAL, ST_SUBTOTAL_INT, q3_m, 1),
+        (6, ST_TL_TOTAL, ST_SUBTOTAL_TL, round(n3_m, 2), 2),
+        (7, ST_INT_TOTAL, ST_SUBTOTAL_INT, qt_m, 1),
+        (8, ST_TL_TOTAL, ST_SUBTOTAL_TL, round(nt_m, 2), 2),
+        (9, ST_TL_TOTAL, ST_SUBTOTAL_TL, round(gt_m, 2), 2),
+    ]
+    for ci, st_tot, _, cv, _ in cols_meta:
+        cl = col_letter(ci)
+        sh.write_formula(mtd_row, ci, f"SUM({cl}{t_start}:{cl}{t_end})" if t_end >= t_start else "0", st_tot, cached_val=cv)
+    sh.write(mtd_row, 10, "", ST_TEXT_TOTAL)
+
+    avg_row = r + 1
+    sh.write_row(avg_row, ["GÜNLÜK ORT.", "-"], [ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TEXT], height=20)
+    for ci, _, st_sub, cv, dec in cols_meta:
+        cl = col_letter(ci)
+        sh.write_formula(avg_row, ci, f"IF({el}=0,0,{cl}{mtd_row}/{el})", st_sub, cached_val=round(cv / el, dec))
+    sh.write(avg_row, 10, "", ST_SUBTOTAL_TEXT)
+
+    mtg_row = r + 2
+    sh.write_row(mtg_row, ["MTG TAHMİN", f"{dim} gün"], [ST_TEXT_TOTAL, ST_TEXT_TOTAL], height=22)
+    for ci, st_tot, _, cv, dec in cols_meta:
+        cl = col_letter(ci)
+        c_mtg = round(cv / el * dim, 0 if dec == 1 else 2)
+        sh.write_formula(mtg_row, ci, f"IF({el}=0,0,{cl}{mtd_row}/{el}*{dim})", st_tot, cached_val=c_mtg)
+    sh.write(mtg_row, 10, "", ST_TEXT_TOTAL)
+    r += 4
 
     # Gunluk Marka Net Ciro Matrisi
     btot_cols = 2 + len(brands)
     r = sh.write_section_header(r, "2. GÜNLÜK MARKA NET CİRO MATRİSİ (1P + 3P + D2C, KDV HARİÇ ₺)", btot_cols)
     sh.write_row(r, ["Tarih", "Gün"] + brands, [ST_TH_CENTER, ST_TH_CENTER] + [ST_TH_RIGHT] * len(brands), height=24)
     r += 1
+    bm_start = r
     for idx, dt_row in enumerate(data["daily_trend"]):
         z = (idx % 2 == 1)
         vals = [dt_row["date_disp"], dt_row["weekday"]]
@@ -865,16 +974,18 @@ def _write_monthly_trend_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
             sts.append(ST_TL_MUTED if bv == 0 else (ST_TL_ZEBRA if z else ST_TL))
         sh.write_row(r, vals, sts, height=19)
         r += 1
+    bm_end = r - 1
 
-    mtd_bvals: List[Any] = ["MTD TOPLAM", f"{el} gün"]
-    mtg_bvals: List[Any] = ["MTG TAHMİN", f"{dim} gün"]
-    for b in brands:
+    bm_mtd_row = r
+    bm_mtg_row = r + 1
+    sh.write_row(bm_mtd_row, ["MTD TOPLAM", f"{el} gün"], [ST_TEXT_TOTAL, ST_TEXT_TOTAL], height=22)
+    sh.write_row(bm_mtg_row, ["MTG TAHMİN", f"{dim} gün"], [ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TEXT], height=20)
+    for b_idx, b in enumerate(brands):
+        ci = 3 + b_idx
+        cl = col_letter(ci)
         bm = sum(x["brand_nets"].get(b, 0.0) for x in data["daily_trend"])
-        mtd_bvals.append(round(bm, 2))
-        mtg_bvals.append(round(bm / el * dim, 2))
-    sh.write_row(r, mtd_bvals, [ST_TEXT_TOTAL, ST_TEXT_TOTAL] + [ST_TL_TOTAL] * len(brands), height=22)
-    r += 1
-    sh.write_row(r, mtg_bvals, [ST_SUBTOTAL_TEXT, ST_SUBTOTAL_TEXT] + [ST_SUBTOTAL_TL] * len(brands), height=20)
+        sh.write_formula(bm_mtd_row, ci, f"SUM({cl}{bm_start}:{cl}{bm_end})" if bm_end >= bm_start else "0", ST_TL_TOTAL, cached_val=round(bm, 2))
+        sh.write_formula(bm_mtg_row, ci, f"IF({el}=0,0,{cl}{bm_mtd_row}/{el}*{dim})", ST_SUBTOTAL_TL, cached_val=round(bm / el * dim, 2))
 
     widths = {1: 14.0, 2: 8.5}
     for i in range(3, max(10, btot_cols) + 1):
@@ -904,7 +1015,7 @@ def _write_hb_1p_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
     _write_kpi_card(sh, r, 1, 3, "1P NET ADET", tq, ST_KPI_VAL_INT, f"İade Satırları: {ret_q:.0f} adet")
     _write_kpi_card(sh, r, 4, 6, "1P NET CİRO (KDV HARİÇ)", round(tn, 2), ST_KPI_VAL_TL, f"İade Etkisi: {_fmt_tl_short(ret_n)}")
     _write_kpi_card(sh, r, 7, 8, "1P CİRO (KDV DAHİL)", round(tg, 2), ST_KPI_VAL_TL, f"OSF: {_fmt_tl_short(tg / tq) if tq else '-'}")
-    _write_kpi_card(sh, r, 9, 10, "SEPET / FAVORİ", tc, ST_KPI_VAL_INT, f"Favori: {tl_cnt:,.0f}".replace(",", "."))
+    _write_kpi_card(sh, r, 9, 10, "SEPET / FAVORİ", tc, ST_KPI_VAL_INT, f"Favori: {_fmt_int_tr(tl_cnt)}")
     r += 4
 
     if not lines:
@@ -922,6 +1033,7 @@ def _write_hb_1p_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         height=23,
     )
     r += 1
+    b_start = r
     by_b: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for x in lines:
         by_b[x["brand"]].append(x)
@@ -935,21 +1047,33 @@ def _write_hb_1p_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         brq = sum(x["qty"] for x in bl if x["qty"] < 0)
         sh.write_row(
             r,
-            [b, bq, round(bn, 2), round(bg, 2), round(bg / bq, 2) if bq else "-", bc, bf, brq],
-            [ST_TEXT_BOLD, ST_INT_ZEBRA if z else ST_INT, ST_TL_ZEBRA if z else ST_TL, ST_TL_ZEBRA if z else ST_TL, ST_TL_ZEBRA if (z and bq) else (ST_TL if bq else ST_TEXT_MUTED), ST_INT_ZEBRA if z else ST_INT, ST_INT_ZEBRA if z else ST_INT, ST_NEG_INT if brq < 0 else ST_INT_MUTED],
+            [b, bq, round(bn, 2), round(bg, 2)],
+            [ST_TEXT_BOLD, ST_INT_ZEBRA if z else ST_INT, ST_TL_ZEBRA if z else ST_TL, ST_TL_ZEBRA if z else ST_TL],
             height=19,
         )
+        sh.write_formula(r, 5, f'IF(B{r}=0,"-",D{r}/B{r})', ST_TL_ZEBRA if (z and bq) else (ST_TL if bq else ST_TEXT_MUTED), cached_val=round(bg / bq, 2) if bq else "-")
+        sh.write_row(r, [bc, bf, brq], [ST_INT_ZEBRA if z else ST_INT, ST_INT_ZEBRA if z else ST_INT, ST_NEG_INT if brq < 0 else ST_INT_MUTED], start_col=6)
         r += 1
-    sh.write_row(
-        r,
-        ["TOPLAM", tq, round(tn, 2), round(tg, 2), round(tg / tq, 2) if tq else "-", tc, tl_cnt, ret_q],
-        [ST_TEXT_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL if tq else ST_TEXT_TOTAL, ST_INT_TOTAL, ST_INT_TOTAL, ST_NEG_INT if ret_q < 0 else ST_INT_TOTAL],
-        height=22,
-    )
+    b_end = r - 1
+
+    sh.write(r, 1, "TOPLAM", ST_TEXT_TOTAL)
+    sh.set_row_height(r, 22)
+    for ci, st_c, cv in (
+        (2, ST_INT_TOTAL, tq),
+        (3, ST_TL_TOTAL, round(tn, 2)),
+        (4, ST_TL_TOTAL, round(tg, 2)),
+        (6, ST_INT_TOTAL, tc),
+        (7, ST_INT_TOTAL, tl_cnt),
+        (8, ST_NEG_INT if ret_q < 0 else ST_INT_TOTAL, ret_q),
+    ):
+        cl = col_letter(ci)
+        sh.write_formula(r, ci, f"SUM({cl}{b_start}:{cl}{b_end})", st_c, cached_val=cv)
+    sh.write_formula(r, 5, f'IF(B{r}=0,"-",D{r}/B{r})', ST_TL_TOTAL if tq else ST_TEXT_TOTAL, cached_val=round(tg / tq, 2) if tq else "-")
     r += 2
 
-    # Blok 2: SKU Bazli Detay
-    r = sh.write_section_header(r, "2. SKU BAZLI 1P SATIŞ DETAYI (İadeler kırmızı vurgulu)", total_cols)
+    # Blok 2: SKU Bazli Detay (AutoFilter)
+    r = sh.write_section_header(r, "2. SKU BAZLI 1P SATIŞ DETAYI (İadeler kırmızı vurgulu • Filtreli)", total_cols)
+    hdr_sku_r = r
     sh.write_row(
         r,
         ["Marka", "Kategori", "SKU ID", "Ürün Adı", "Net Adet", "Net Ciro (KDV H.)", "KDV Dahil Ciro", "OSF (KDV D.)", "Sepete Ekl.", "Favori"],
@@ -968,13 +1092,15 @@ def _write_hb_1p_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         sku_map[k][3] += x["add_to_cart"]
         sku_map[k][4] += x["add_to_list"]
 
+    s_start = r
     for idx, ((b, cat, sid, pname), vals) in enumerate(sorted(sku_map.items(), key=lambda kv: (-kv[1][1], kv[0][0]))):
         q, n, g, cart, fav = vals
         is_neg = (q < 0 or n < 0)
         z = (idx % 2 == 1)
+        pname_s = pname[:90]
         sh.write_row(
             r,
-            [b, cat, sid, pname[:85], q, round(n, 2), round(g, 2), round(g / q, 2) if q else "-", int(cart), int(fav)],
+            [b, cat, sid, pname_s, q, round(n, 2), round(g, 2)],
             [
                 ST_NEG_TEXT if is_neg else (ST_TEXT_ZEBRA if z else ST_TEXT),
                 ST_TEXT_ZEBRA if z else ST_TEXT,
@@ -983,13 +1109,14 @@ def _write_hb_1p_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
                 ST_NEG_INT if is_neg else (ST_INT_ZEBRA if z else ST_INT),
                 ST_NEG_TL if is_neg else (ST_TL_ZEBRA if z else ST_TL),
                 ST_NEG_TL if is_neg else (ST_TL_ZEBRA if z else ST_TL),
-                ST_TL_ZEBRA if (z and q) else (ST_TL if q else ST_TEXT_MUTED),
-                ST_INT_ZEBRA if z else ST_INT,
-                ST_INT_ZEBRA if z else ST_INT,
             ],
-            height=19,
+            height=auto_row_height(pname_s, 48.0),
         )
+        sh.write_formula(r, 8, f'IF(E{r}=0,"-",G{r}/E{r})', ST_TL_ZEBRA if (z and q) else (ST_TL if q else ST_TEXT_MUTED), cached_val=round(g / q, 2) if q else "-")
+        sh.write_row(r, [int(cart), int(fav)], [ST_INT_ZEBRA if z else ST_INT, ST_INT_ZEBRA if z else ST_INT], start_col=9)
         r += 1
+    if r - 1 >= s_start:
+        sh.auto_filter = (hdr_sku_r, 1, r - 1, total_cols)
 
     sh.set_col_widths({1: 13.0, 2: 24.0, 3: 17.0, 4: 48.0, 5: 11.0, 6: 16.0, 7: 16.0, 8: 14.0, 9: 11.0, 10: 10.0})
 
@@ -1009,7 +1136,7 @@ def _write_3p_or_d2c_channel_sheet(wb: WorkbookWriter, ch: Dict[str, Any], data:
     tg = sum(x["gross_sales"] for x in lines)
     sh.set_row_height(4, 17); sh.set_row_height(5, 26); sh.set_row_height(6, 17)
     _write_kpi_card(sh, 4, 1, 2, "NET ADET", tq, ST_KPI_VAL_INT, f"{len(lines)} sipariş satırı")
-    _write_kpi_card(sh, 4, 3, 5, "NET CİRO (KDV HARİÇ)", round(tn, 2), ST_KPI_VAL_TL, f"Pay: %{(tn / data['tot_net'] * 100) if data['tot_net'] else 0:.1f}".replace(".", ","))
+    _write_kpi_card(sh, 4, 3, 5, "NET CİRO (KDV HARİÇ)", round(tn, 2), ST_KPI_VAL_TL, f"Pay: {_fmt_pct_tr((tn / data['tot_net']) if data['tot_net'] else 0.0)}")
     _write_kpi_card(sh, 4, 6, 7, "CİRO (KDV DAHİL)", round(tg, 2), ST_KPI_VAL_TL, f"OSF: {_fmt_tl_short(tg / tq) if tq else '-'}")
     _write_kpi_card(sh, 4, 8, 9, "DURUM", "SATIŞ VAR" if lines else "SATIŞ YOK (0)", ST_OK_TEXT if lines else ST_TEXT_MUTED, "Sabit ana kanal")
     r = 8
@@ -1023,7 +1150,9 @@ def _write_3p_or_d2c_channel_sheet(wb: WorkbookWriter, ch: Dict[str, Any], data:
         for x in lines:
             if x["seller"] not in sites:
                 sites.append(x["seller"])
-        for idx, site in enumerate(sites):
+        d_start = r
+        d_tot_row = d_start + len(sites)
+        for site in sites:
             sl = [x for x in lines if x["seller"] == site]
             sq = sum(x["qty"] for x in sl)
             sn = sum(x["net_sales"] for x in sl)
@@ -1031,15 +1160,21 @@ def _write_3p_or_d2c_channel_sheet(wb: WorkbookWriter, ch: Dict[str, Any], data:
             is_z = (sq == 0 and sn == 0)
             sh.write_row(
                 r,
-                [site, sq, round(sn, 2), round(sg, 2), round(sg / sq, 2) if sq else "-", (sn / tn) if tn else 0.0],
-                [ST_TEXT_MUTED if is_z else ST_TEXT_BOLD, ST_INT_MUTED if is_z else ST_INT, ST_TL_MUTED if is_z else ST_TL, ST_TL_MUTED if is_z else ST_TL, ST_TL if sq else ST_TEXT_MUTED, ST_PCT_MUTED if is_z else ST_PCT],
+                [site, sq, round(sn, 2), round(sg, 2)],
+                [ST_TEXT_MUTED if is_z else ST_TEXT_BOLD, ST_INT_MUTED if is_z else ST_INT, ST_TL_MUTED if is_z else ST_TL, ST_TL_MUTED if is_z else ST_TL],
                 height=19,
             )
+            sh.write_formula(r, 5, f'IF(B{r}=0,"-",D{r}/B{r})', ST_TL if sq else ST_TEXT_MUTED, cached_val=round(sg / sq, 2) if sq else "-")
+            sh.write_formula(r, 6, f"IF($C${d_tot_row}=0,0,C{r}/$C${d_tot_row})", ST_PCT_MUTED if is_z else ST_PCT, cached_val=(sn / tn) if tn else 0.0)
             r += 1
-        sh.write_row(
-            r, ["D2C TOPLAM", tq, round(tn, 2), round(tg, 2), round(tg / tq, 2) if tq else "-", 1.0 if tn else 0.0],
-            [ST_TEXT_TOTAL, ST_INT_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL, ST_TL_TOTAL if tq else ST_TEXT_TOTAL, ST_PCT_TOTAL], height=22,
-        )
+        d_end = r - 1
+        sh.write(r, 1, "D2C TOPLAM", ST_TEXT_TOTAL)
+        sh.set_row_height(r, 22)
+        for ci, st_c, cv in ((2, ST_INT_TOTAL, tq), (3, ST_TL_TOTAL, round(tn, 2)), (4, ST_TL_TOTAL, round(tg, 2))):
+            cl = col_letter(ci)
+            sh.write_formula(r, ci, f"SUM({cl}{d_start}:{cl}{d_end})" if d_end >= d_start else "0", st_c, cached_val=cv)
+        sh.write_formula(r, 5, f'IF(B{r}=0,"-",D{r}/B{r})', ST_TL_TOTAL if tq else ST_TEXT_TOTAL, cached_val=round(tg / tq, 2) if tq else "-")
+        sh.write_formula(r, 6, f"IF(C{r}=0,0,1)", ST_PCT_TOTAL, cached_val=1.0 if tn else 0.0)
         r += 2
 
     if not lines:
@@ -1065,10 +1200,11 @@ def _write_3p_or_d2c_channel_sheet(wb: WorkbookWriter, ch: Dict[str, Any], data:
     for idx, ((sel, br), (q, n, g)) in enumerate(sorted(sm_map.items(), key=lambda kv: -kv[1][1])):
         z = (idx % 2 == 1)
         sh.write_row(
-            r, [sel, br, q, round(n, 2), round(g, 2), round(g / q, 2) if q else "-"],
-            [ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_BOLD, ST_INT_ZEBRA if z else ST_INT, ST_TL_ZEBRA if z else ST_TL, ST_TL_ZEBRA if z else ST_TL, ST_TL if q else ST_TEXT_MUTED],
+            r, [sel, br, q, round(n, 2), round(g, 2)],
+            [ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_BOLD, ST_INT_ZEBRA if z else ST_INT, ST_TL_ZEBRA if z else ST_TL, ST_TL_ZEBRA if z else ST_TL],
             height=19,
         )
+        sh.write_formula(r, 6, f'IF(C{r}=0,"-",E{r}/C{r})', ST_TL if q else ST_TEXT_MUTED, cached_val=round(g / q, 2) if q else "-")
         r += 1
     r += 1
 
@@ -1087,32 +1223,39 @@ def _write_3p_or_d2c_channel_sheet(wb: WorkbookWriter, ch: Dict[str, Any], data:
         sku_map[k][2] += x["gross_sales"]
     for idx, ((sel, br, sku, pn), (q, n, g)) in enumerate(sorted(sku_map.items(), key=lambda kv: -kv[1][1])):
         z = (idx % 2 == 1)
+        pn_s = pn[:85]
         sh.write_row(
-            r, [sel, br, sku, pn[:75], q, round(n, 2), round(g, 2), round(g / q, 2) if q else "-"],
-            [ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_WRAP_ZEBRA if z else ST_TEXT_WRAP, ST_INT_ZEBRA if z else ST_INT, ST_TL_ZEBRA if z else ST_TL, ST_TL_ZEBRA if z else ST_TL, ST_TL if q else ST_TEXT_MUTED],
-            height=19,
+            r, [sel, br, sku, pn_s, q, round(n, 2), round(g, 2)],
+            [ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_WRAP_ZEBRA if z else ST_TEXT_WRAP, ST_INT_ZEBRA if z else ST_INT, ST_TL_ZEBRA if z else ST_TL, ST_TL_ZEBRA if z else ST_TL],
+            height=auto_row_height(pn_s, 44.0),
         )
+        sh.write_formula(r, 8, f'IF(E{r}=0,"-",G{r}/E{r})', ST_TL if q else ST_TEXT_MUTED, cached_val=round(g / q, 2) if q else "-")
         r += 1
     r += 1
 
-    # Blok: Siparis Satir Detayi (en fazla 300 satir)
+    # Blok: Siparis Satir Detayi (Tum satirlar + AutoFilter)
     sec_no += 1
-    r = sh.write_section_header(r, f"{sec_no}. SİPARİŞ SATIR DETAYI", total_cols)
+    r = sh.write_section_header(r, f"{sec_no}. SİPARİŞ SATIR DETAYI ({len(lines)} satır • Filtreli)", total_cols)
+    hdr_det_r = r
     sh.write_row(
         r, ["Tarih", "Sipariş No", "Satıcı / Site", "Alt Kaynak", "Marka", "SKU", "Ürün Adı", "Adet", "Net Ciro (KDV H.)"],
         [ST_TH_CENTER, ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_RIGHT, ST_TH_RIGHT],
         height=23,
     )
     r += 1
-    for idx, ln in enumerate(sorted(lines, key=lambda x: (-x["net_sales"], x["report_date"]))[:500]):
+    det_start = r
+    for idx, ln in enumerate(sorted(lines, key=lambda x: (-x["net_sales"], x["report_date"]))):
         z = (idx % 2 == 1)
+        pn_s = ln["product_name"][:75]
         sh.write_row(
             r,
-            [ln["report_date"], ln["order_no"], ln["seller"], ln["sub_channel"], ln["brand"], ln["sku"], ln["product_name"][:65], ln["qty"], round(ln["net_sales"], 2)],
+            [ln["report_date"], ln["order_no"], ln["seller"], ln["sub_channel"], ln["brand"], ln["sku"], pn_s, ln["qty"], round(ln["net_sales"], 2)],
             [ST_DATE_ZEBRA if z else ST_DATE, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_ZEBRA if z else ST_TEXT, ST_TEXT_WRAP_ZEBRA if z else ST_TEXT_WRAP, ST_INT_ZEBRA if z else ST_INT, ST_TL_ZEBRA if z else ST_TL],
-            height=19,
+            height=auto_row_height(pn_s, 34.0),
         )
         r += 1
+    if r - 1 >= det_start:
+        sh.auto_filter = (hdr_det_r, 1, r - 1, total_cols)
 
     sh.set_col_widths({1: 15.0, 2: 20.0, 3: 20.0, 4: 44.0, 5: 13.0, 6: 16.0, 7: 34.0, 8: 11.0, 9: 16.0})
 
@@ -1136,6 +1279,7 @@ def _write_audit_and_raw_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
         "recovered_sku": "Kurtarılan 'Tanımsız.' SKU",
         "qlik_filtered": "Qlik Portföy Dışı Elenen",
         "qlik_new_sku": "UYARI: Yeni 1P SKU",
+        "qlik_new_ezviz_sku": "UYARI: Yeni 1P SKU",
         "qlik_return": "1P İade Satırı",
         "unknown_channel": "UYARI: Yeni Kanal Kodu",
     }
@@ -1149,17 +1293,18 @@ def _write_audit_and_raw_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
             z = (idx % 2 == 1)
             et = au["event_type"]
             t_lbl = type_labels.get(et, et)
-            is_warn = et in ("qlik_new_sku", "unknown_channel", "qlik_return")
+            is_warn = et in ("qlik_new_sku", "qlik_new_ezviz_sku", "unknown_channel", "qlik_return")
             sh.write_row(
                 r,
                 [au["report_date"], t_lbl, au["detail"], au["row_count"], round(au["net_amount"], 2)],
                 [ST_DATE_ZEBRA if z else ST_DATE, ST_NEG_TEXT if is_warn else (ST_TEXT_ZEBRA if z else ST_TEXT), ST_TEXT_WRAP_ZEBRA if z else ST_TEXT_WRAP, ST_INT_ZEBRA if z else ST_INT, ST_TL_ZEBRA if z else ST_TL],
-                height=19,
+                height=auto_row_height(au["detail"], 48.0),
             )
             r += 1
         r += 1
 
-    r = sh.write_section_header(r, f"2. BİRLEŞTİRİLMİŞ TEMİZ SATIŞ KAYITLARI ({len(data['period_lines'])} satır)", total_cols)
+    r = sh.write_section_header(r, f"2. BİRLEŞTİRİLMİŞ TEMİZ SATIŞ KAYITLARI ({len(data['period_lines'])} satır • Filtreli)", total_cols)
+    hdr_raw_r = r
     sh.write_row(
         r,
         ["Tarih", "Model", "Kanal", "Satıcı / Site", "Marka", "SKU", "Ürün Adı", "Sipariş No", "Adet", "Net Ciro", "KDV Dahil"],
@@ -1167,13 +1312,15 @@ def _write_audit_and_raw_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
         height=23,
     )
     r += 1
+    raw_start = r
     for idx, ln in enumerate(data["period_lines"]):
         z = (idx % 2 == 1)
+        pn_s = ln["product_name"][:75]
         sh.write_row(
             r,
             [
                 ln["report_date"], ln["model_group"], ln["channel_key"], ln["seller"], ln["brand"],
-                ln["sku"], ln["product_name"][:65], ln["order_no"], ln["qty"],
+                ln["sku"], pn_s, ln["order_no"], ln["qty"],
                 round(ln["net_sales"], 2), round(ln["gross_sales"], 2),
             ],
             [
@@ -1189,9 +1336,16 @@ def _write_audit_and_raw_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None
                 ST_TL_ZEBRA if z else ST_TL,
                 ST_TL_ZEBRA if z else ST_TL,
             ],
-            height=18,
+            height=auto_row_height(pn_s, 42.0, min_h=18.0),
         )
         r += 1
+    raw_end = r - 1
+    if raw_end >= raw_start:
+        sh.auto_filter = (hdr_raw_r, 1, raw_end, total_cols)
+        sh.write_row(r, ["TOPLAM", f"{len(data['period_lines'])} satır", "", "", "", "", "", ""], [ST_TEXT_TOTAL] * 8, height=22)
+        sh.write_formula(r, 9, f"SUM(I{raw_start}:I{raw_end})", ST_INT_TOTAL, cached_val=data["tot_qty"])
+        sh.write_formula(r, 10, f"SUM(J{raw_start}:J{raw_end})", ST_TL_TOTAL, cached_val=round(data["tot_net"], 2))
+        sh.write_formula(r, 11, f"SUM(K{raw_start}:K{raw_end})", ST_TL_TOTAL, cached_val=round(data["tot_gross"], 2))
 
     sh.set_col_widths({1: 12.5, 2: 24.0, 3: 48.0, 4: 18.0, 5: 14.0, 6: 18.0, 7: 42.0, 8: 16.0, 9: 9.0, 10: 15.0, 11: 15.0})
 
@@ -1200,24 +1354,42 @@ def _write_srp_comparison_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> Non
     srp_rows = data.get("srp_rows", [])
     if not srp_rows:
         return
-    sh = wb.add_sheet("04_SRP_Karsilastirma", freeze_row=5, show_gridlines=False, tab_color="7C3AED")
-    total_cols = 13
+    sh = wb.add_sheet("04_SRP_Karsilastirma", freeze_row=8, show_gridlines=False, tab_color="7C3AED")
+    total_cols = 14
     r = sh.write_banner(
         f"SRP vs GERÇEKLEŞEN FİYAT KARŞILAŞTIRMASI (SADECE KDV DAHİL) — {data['mode_tr'].upper()}",
         f"Dönem: {data['period_label']}  •  Referans: {data.get('srp_file_name', '')}  •  Fark % = (OSF KDV D. − SRP KDV D.) / SRP KDV D.",
         total_cols,
     )
+
+    total_cnt = len(srp_rows)
+    alert_cnt = sum(1 for s in srp_rows if s["status"] == "KAMPANYA ALTI")
+    band_cnt = sum(1 for s in srp_rows if s["status"] == "KAMPANYA BANDINDA")
+    miss_cnt = sum(1 for s in srp_rows if s["status"] == "SRP YOK")
+    matched_cnt = total_cnt - miss_cnt
+    match_pct = (matched_cnt / total_cnt) if total_cnt else 0.0
+
+    sh.set_row_height(r, 17); sh.set_row_height(r + 1, 26); sh.set_row_height(r + 2, 17)
+    _write_kpi_card(sh, r, 1, 3, "EŞLEŞEN SKU", matched_cnt, ST_KPI_VAL_INT, f"Toplam {total_cnt} kayıtta {_fmt_pct_tr(match_pct)} eşleşme")
+    _write_kpi_card(sh, r, 4, 6, "KAMPANYA ALTI UYARI", alert_cnt, ST_KPI_VAL_INT, "Kampanya SRP'sinin >%2 altı")
+    _write_kpi_card(sh, r, 7, 10, "KAMPANYA BANDINDA", band_cnt, ST_KPI_VAL_INT, "Kampanya ile Regular arası")
+    _write_kpi_card(sh, r, 11, 14, "SRP EKSİK SKU", miss_cnt, ST_KPI_VAL_INT, "Referans dosyada bulunamadı")
+    r += 4
+    sh.set_row_height(r - 1, 8)
+
+    hdr_r = r
     sh.write_row(
         r,
         [
-            "Marka", "Kanal", "Satıcı / Mağaza", "SKU", "Ürün Adı", "Adet",
+            "Marka", "Kanal", "Satıcı / Mağaza", "SKU", "Ürün Adı", "Eşleşme", "Adet",
             "Ciro (KDV Dahil)", "OSF (KDV D.)", "Regular SRP (KDV D.)", "Reg Fark %",
             "Kampanya SRP (KDV D.)", "Kamp Fark %", "Durum",
         ],
-        [ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT] + [ST_TH_RIGHT] * 7 + [ST_TH_CENTER],
+        [ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_LEFT, ST_TH_CENTER] + [ST_TH_RIGHT] * 7 + [ST_TH_CENTER],
         height=26,
     )
     r += 1
+    srp_start = r
     for idx, sr in enumerate(srp_rows):
         z = (idx % 2 == 1)
         st_name = sr["status"]
@@ -1230,40 +1402,36 @@ def _write_srp_comparison_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> Non
         reg_p_st = ST_TEXT_MUTED if reg_p is None else (ST_PCT_DELTA_NEG if reg_p < -0.02 else (ST_PCT_DELTA_POS if reg_p > 0.01 else ST_PCT_DELTA_ZERO))
         camp_p_st = ST_TEXT_MUTED if camp_p is None else (ST_PCT_DELTA_NEG if camp_p < -0.02 else (ST_PCT_DELTA_POS if camp_p > 0.01 else ST_PCT_DELTA_ZERO))
         status_st = ST_NEG_TEXT if is_alert else (ST_OK_TEXT if is_ok else (ST_TEXT_MUTED if is_missing else (ST_TEXT_ZEBRA if z else ST_TEXT)))
+        pname_s = sr["product_name"][:75]
 
         sh.write_row(
             r,
-            [
-                sr["brand"], sr["channel_label"], sr["seller"], sr["sku"], sr["product_name"][:65],
-                sr["qty"], round(sr["gross_sales"], 2), round(sr["osf_gross"], 2),
-                round(sr["regular_srp"], 2) if sr["regular_srp"] is not None else "-",
-                reg_p if reg_p is not None else "-",
-                round(sr["campaign_srp"], 2) if sr["campaign_srp"] is not None else "-",
-                camp_p if camp_p is not None else "-",
-                st_name,
-            ],
+            [sr["brand"], sr["channel_label"], sr["seller"], sr["sku"], pname_s, sr.get("match_method", "-"), sr["qty"], round(sr["gross_sales"], 2)],
             [
                 ST_TEXT_BOLD if is_alert else (ST_TEXT_ZEBRA if z else ST_TEXT),
                 ST_TEXT_ZEBRA if z else ST_TEXT,
                 ST_TEXT_ZEBRA if z else ST_TEXT,
                 ST_TEXT_ZEBRA if z else ST_TEXT,
                 ST_TEXT_WRAP_ZEBRA if z else ST_TEXT_WRAP,
+                ST_TEXT_CENTER_ZEBRA if z else ST_TEXT_CENTER,
                 ST_INT_ZEBRA if z else ST_INT,
                 ST_TL_ZEBRA if z else ST_TL,
-                ST_TL_BOLD if is_alert else (ST_TL_ZEBRA if z else ST_TL),
-                ST_TL_ZEBRA if (z and sr["regular_srp"] is not None) else (ST_TL if sr["regular_srp"] is not None else ST_TEXT_MUTED),
-                reg_p_st,
-                ST_TL_ZEBRA if (z and sr["campaign_srp"] is not None) else (ST_TL if sr["campaign_srp"] is not None else ST_TEXT_MUTED),
-                camp_p_st,
-                status_st,
             ],
-            height=19,
+            height=auto_row_height(pname_s, 40.0),
         )
+        sh.write_formula(r, 9, f'IF(G{r}=0,"-",H{r}/G{r})', ST_TL_BOLD if is_alert else (ST_TL_ZEBRA if z else ST_TL), cached_val=round(sr["osf_gross"], 2))
+        sh.write(r, 10, round(sr["regular_srp"], 2) if sr["regular_srp"] is not None else "-", ST_TL_ZEBRA if (z and sr["regular_srp"] is not None) else (ST_TL if sr["regular_srp"] is not None else ST_TEXT_MUTED))
+        sh.write_formula(r, 11, f'IF(ISNUMBER(J{r}),(I{r}-J{r})/J{r},"-")', reg_p_st, cached_val=reg_p if reg_p is not None else "-")
+        sh.write(r, 12, round(sr["campaign_srp"], 2) if sr["campaign_srp"] is not None else "-", ST_TL_ZEBRA if (z and sr["campaign_srp"] is not None) else (ST_TL if sr["campaign_srp"] is not None else ST_TEXT_MUTED))
+        sh.write_formula(r, 13, f'IF(ISNUMBER(L{r}),(I{r}-L{r})/L{r},"-")', camp_p_st, cached_val=camp_p if camp_p is not None else "-")
+        sh.write(r, 14, st_name, status_st)
         r += 1
+    if r - 1 >= srp_start:
+        sh.auto_filter = (hdr_r, 1, r - 1, total_cols)
 
     sh.set_col_widths({
-        1: 12.0, 2: 19.0, 3: 17.0, 4: 16.0, 5: 40.0, 6: 9.0,
-        7: 16.0, 8: 15.0, 9: 16.0, 10: 12.0, 11: 16.0, 12: 12.0, 13: 19.0,
+        1: 12.0, 2: 19.0, 3: 17.0, 4: 16.0, 5: 40.0, 6: 13.0, 7: 9.0,
+        8: 16.0, 9: 15.0, 10: 16.0, 11: 12.0, 12: 16.0, 13: 12.0, 14: 19.0,
     })
 
 
@@ -1274,7 +1442,11 @@ def generate_excel_report(data: Dict[str, Any], out_path: Path) -> Path:
     _write_monthly_trend_sheet(wb, data)
     _write_srp_comparison_sheet(wb, data)
 
+    hide_empty = bool(data.get("hide_empty_channel_sheets", False))
     for ch in data["fixed_channels"]:
+        has_sales = any(x["channel_key"] == ch["key"] for x in data["period_lines"])
+        if hide_empty and not has_sales:
+            continue
         if ch["key"] == "HB_1P_Retail":
             _write_hb_1p_sheet(wb, data)
         else:
@@ -1286,8 +1458,15 @@ def generate_excel_report(data: Dict[str, Any], out_path: Path) -> Path:
             {"key": "Diger_Kanallar", "sheet": "Diger_Kanallar", "model": "3P Pazaryeri", "label": "Diğer Kanallar"},
             data,
         )
+    if data.get("has_legacy_channel"):
+        _write_3p_or_d2c_channel_sheet(
+            wb,
+            {"key": "Eski_Arsiv_3P", "sheet": "Eski_Arsiv_3P", "model": "3P Pazaryeri", "label": "Eski Takip Arşivi (3P+D2C)"},
+            data,
+        )
 
     _write_audit_and_raw_sheet(wb, data)
+    data["generated_sheets"] = [s.name for s in wb.sheets]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(out_path))
     return out_path
