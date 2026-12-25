@@ -1,0 +1,140 @@
+{
+  "report_title_prefix": "E-Ticaret Satış Raporu",
+  "email": {
+    "from": "Raporlama <raporlama@example.com>",
+    "to": [
+      "Yönetici 1 <yonetici1@example.com>",
+      "Yönetici 2 <yonetici2@example.com>"
+    ],
+    "cc": [
+      "Ekip <ekip@example.com>"
+    ]
+  },
+  "fixed_channels": [
+    {
+      "key": "HB_1P_Retail",
+      "sheet": "HB_1P_Retail",
+      "model": "1P Retail",
+      "label": "Hepsiburada Retail (1P)",
+      "short_label": "HB 1P",
+      "sources": ["qlik_hb_1p"]
+    },
+    {
+      "key": "Hepsiburada_3P",
+      "sheet": "Hepsiburada_3P",
+      "model": "3P Pazaryeri",
+      "label": "Hepsiburada MP",
+      "short_label": "HB 3P",
+      "sources": ["hb", "hepsiburada"]
+    },
+    {
+      "key": "Trendyol_3P",
+      "sheet": "Trendyol_3P",
+      "model": "3P Pazaryeri",
+      "label": "Trendyol",
+      "short_label": "Trendyol",
+      "sources": ["trendyol", "ty"]
+    },
+    {
+      "key": "Amazon_3P",
+      "sheet": "Amazon_3P",
+      "model": "3P Pazaryeri",
+      "label": "Amazon TR",
+      "short_label": "Amazon",
+      "sources": ["amazon", "amazon_sf", "amazon sf", "amazon_fba", "amazon fba"]
+    },
+    {
+      "key": "N11_3P",
+      "sheet": "N11_3P",
+      "model": "3P Pazaryeri",
+      "label": "N11",
+      "short_label": "N11",
+      "sources": ["n11"]
+    },
+    {
+      "key": "Pazarama_3P",
+      "sheet": "Pazarama_3P",
+      "model": "3P Pazaryeri",
+      "label": "Pazarama",
+      "short_label": "Pazarama",
+      "sources": ["pazarama"]
+    },
+    {
+      "key": "MediaMarkt_3P",
+      "sheet": "MediaMarkt_3P",
+      "model": "3P Pazaryeri",
+      "label": "MediaMarkt",
+      "short_label": "MediaMarkt",
+      "sources": ["mediamarkt", "media markt"]
+    },
+    {
+      "key": "PttAVM_3P",
+      "sheet": "PttAVM_3P",
+      "model": "3P Pazaryeri",
+      "label": "PttAVM",
+      "short_label": "PttAVM",
+      "sources": ["eptt", "pttavm", "e-ptt"]
+    },
+    {
+      "key": "Beymen_3P",
+      "sheet": "Beymen_3P",
+      "model": "3P Pazaryeri",
+      "label": "Beymen",
+      "short_label": "Beymen",
+      "sources": ["beymen"]
+    },
+    {
+      "key": "Idefix_3P",
+      "sheet": "Idefix_3P",
+      "model": "3P Pazaryeri",
+      "label": "İdefix",
+      "short_label": "İdefix",
+      "sources": ["idefix"]
+    },
+    {
+      "key": "D2C_Siteler",
+      "sheet": "D2C_Siteler",
+      "model": "D2C Online",
+      "label": "D2C Web Siteleri",
+      "short_label": "D2C Web",
+      "sources": ["shopify.store", "ideasoft.store"],
+      "d2c_site_labels": {
+        "shopify.store": "magaza1.example.com",
+        "ideasoft.store": "magaza2.example.com"
+      },
+      "fixed_sites": ["magaza1.example.com", "magaza2.example.com"]
+    }
+  ],
+  "core_active_brands": [
+    "Marka A",
+    "Marka B",
+    "Marka C"
+  ],
+  "brand_aliases": {
+    "marka a": "Marka A",
+    "marka b": "Marka B",
+    "marka c": "Marka C"
+  },
+  "seller_rules": {
+    "default_seller": "Ana Mağaza",
+    "keywords": [
+      {"keyword": "magaza1", "label": "Ana Mağaza"},
+      {"keyword": "magaza2", "label": "Alt Mağaza 1"}
+    ]
+  },
+  "qlik_1p_rules": {
+    "default_vat_rate": 0.20,
+    "full_owned_brands": {
+      "marka a": "Marka A",
+      "marka b": "Marka B"
+    },
+    "category_filtered_brands": {},
+    "sku_allowlist_brands": {
+      "marka c": {
+        "canonical_brand": "Marka C",
+        "allow_skus": [],
+        "known_excluded_skus": []
+      }
+    }
+  }
+}

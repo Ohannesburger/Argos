@@ -1,0 +1,33 @@
+# Ham veriler ve uretilen raporlar
+Ham/*
+!Ham/.gitkeep
+202[0-9]-*/
+20[0-9][0-9]/
+*.eml
+*.html
+*.xlsx
+*.xls
+*.csv
+
+# Referans dosyalari (maliyet, SRP, kur, marj vb. gizli veriler)
+_sistem/Referans/*
+!_sistem/Referans/.gitkeep
+
+# Yerel veritabani ve gercek yapilandirma
+_sistem/satis_hafiza.sqlite
+_sistem/satis_hafiza.sqlite-*
+_sistem/config.json
+*.db
+*.sqlite*
+
+# Python ve isletim sistemi gecici dosyalari
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+Thumbs.db
+desktop.ini
+.DS_Store
+~$*
