@@ -1,6 +1,6 @@
 # Argos — Günlük E-Ticaret Satış Raporlama Otomasyonu
 
-![Version](https://img.shields.io/badge/version-v1.4.0-1B365D?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.4.1-1B365D?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.9%2B%20stdlib-2C5282?style=flat-square)
 ![Dependencies](https://img.shields.io/badge/dependencies-zero-15803D?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-475569?style=flat-square)
@@ -21,9 +21,10 @@
   - `01_Yonetici_Ozeti` (4 KPI kartı, 1P / 3P / D2C kanal & satıcı özeti, marka performansı, Top 15 SKU)
   - `02_Marka_Kanal_Matrisi` (Net Ciro ve Adet çapraz matrisi)
   - `03_Aylik_Gunluk_Trend` (Ayın 1'inden rapor gününe günlük trend, MTD ve dinamik MTG)
-  - `04_SRP_Karsilastirma` *(Referans SRP dosyası eklendiğinde otomatik açılır)* — 4 KPI özeti, eşleşme yöntemi (`SKU` / `Üretici Kodu`), KDV dahil OSF vs Regular / Kampanya SRP oransal fark ve `KAMPANYA ALTI` uyarısı
+  - `04_SRP_Karsilastirma` *(Referans SRP dosyası eklendiğinde otomatik açılır)* — 4 KPI özeti, eşleşme yöntemi (`SKU` / `Alias` / `Üretici Kodu` / `Model Kodu`), `Case 4U` atlama, KDV dahil OSF vs Regular / Kampanya SRP oransal fark ve `KAMPANYA ALTI` uyarısı
   - Sabit ana kanal sekmeleri (`HB_1P_Retail`, `Hepsiburada_3P`, `Trendyol_3P`, `Amazon_3P`, `N11_3P`, `Pazarama_3P`, `MediaMarkt_3P`, `PttAVM_3P`, `Beymen_3P`, `Idefix_3P`, `D2C_Siteler`) — opsiyonel `hide_empty_channel_sheets: true` ile 0 satışlı kanal sekmeleri gizlenebilir
   - `Kontrol_ve_Ham_Veri` (elenen iptaller, kurtarılan SKU'lar, portföy filtre logları ve filtreli temiz veri tablosu)
+  - `Gecmis_2026`, `Gecmis_2025`, `Gecmis_2024` (yıllık aylık marka & kanal bazlı `Adet`, `Net Ciro`, `KDV Dahil Ciro` ve `KDV Dahil OSF` özetleri)
 - **Outlook Web & Desktop Uyumlu `.eml` Taslağı:** `base64` + `CRLF` (RFC 5322) kodlamasıyla Türkçe karakter ve `₺` sembolü bozulmaz; `X-Unsent: 1` başlığı sayesinde gönderime hazır açılır. Kompakt kanal özeti, 1P/3P/D2C dağılım barı, Marka DoD (%) ve **Top 10 SKU** (`KAMPANYA ALTI` rozetli) içerir.
 - **Sistem Sağlık Kontrolü (`doctor`):** `python _sistem/cli.py doctor` komutuyla `config.json` şeması, SQLite durumu ve SRP kataloğu tek seferde doğrulanır.
 - **İdempotent SQLite Hafıza:** Aynı gün raporu defalarca çalıştırılsa bile mükerrer kayıt oluşmaz.
