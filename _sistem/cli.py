@@ -23,6 +23,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from db import SalesDB
+from history_import import import_sanal_account_history
 from ingest import (
     MONTH_MAP_TR,
     detect_file_dates,
@@ -399,6 +400,24 @@ def run_seed_legacy(root_dir: Path, xlsx_arg: str, year: int) -> int:
         db.close()
 
 
+def run_import_history(root_dir: Path, xlsx_arg: str, year: int) -> int:
+    xlsx_path = Path(xlsx_arg)
+    if not xlsx_path.exists():
+        print(f"[HATA] Dosya bulunamadı: {xlsx_path}")
+        return 1
+    db = SalesDB(root_dir / "_sistem" / "satis_hafiza.sqlite")
+    try:
+        res = import_sanal_account_history(xlsx_path, year, db)
+        print(
+            f"[GEÇMİŞ YÜKLENDİ] Yıl: {res['year']} | Kanal: {res['channels']} | "
+            f"SKU Satır: {res['rows_read']} | Aylık Kayıt: {res['records']} | "
+            f"Toplam Adet: {res['qty']:,.0f} | Net Ciro: ₺{res['net']:,.0f}"
+        )
+        return 0
+    finally:
+        db.close()
+
+
 def main() -> int:
     root_dir = SCRIPT_DIR.parent
     parser = argparse.ArgumentParser(description="Argos E-Ticaret Satış Raporlama Sistemi")
@@ -414,6 +433,10 @@ def main() -> int:
     p_s.add_argument("xlsx_path", help="Eski takip Excel dosya yolu")
     p_s.add_argument("--year", type=int, default=2026)
 
+    p_h = sub.add_parser("import-history", help="2024/2025 Sanal Account dosyasından aylık geçmişi yükle")
+    p_h.add_argument("xlsx_path", help="Sanal Account Excel dosya yolu")
+    p_h.add_argument("--year", type=int, required=True)
+
     args = parser.parse_args()
     if args.cmd == "daily":
         return run_daily(root_dir, args.date, args.open_explorer)
@@ -421,6 +444,8 @@ def main() -> int:
         return run_doctor(root_dir)
     if args.cmd == "seed-legacy":
         return run_seed_legacy(root_dir, args.xlsx_path, args.year)
+    if args.cmd == "import-history":
+        return run_import_history(root_dir, args.xlsx_path, args.year)
     return 1
 
 

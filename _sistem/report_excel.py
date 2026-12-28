@@ -412,6 +412,17 @@ def build_report_data(
     period_label = d_end.strftime("%d.%m.%Y")
     prev_label = "Önceki Gün"
 
+    # Yillik gecmis veriler (en sonda 3 sayfa: 2026 canli, 2025 & 2024 monthly_history)
+    yearly_history: Dict[int, List[Dict[str, Any]]] = {}
+    if hasattr(db, "get_yearly_live_monthly"):
+        yearly_history[2026] = db.get_yearly_live_monthly(2026)
+        for rec in yearly_history[2026]:
+            ck = rec["channel_key"]
+            rec["channel_label"] = ch_meta.get(ck, {}).get("label", ck)
+    if hasattr(db, "get_monthly_history"):
+        for yr in (2025, 2024):
+            yearly_history[yr] = db.get_monthly_history(yr)
+
     return {
         "mode": mode,
         "mode_tr": mode_tr,
@@ -464,6 +475,7 @@ def build_report_data(
         "source_summary": source_summary,
         "srp_rows": srp_rows,
         "srp_file_name": srp_path.name if srp_path else "",
+        "yearly_history": yearly_history,
         "generated_sheets": [],
     }
 
@@ -1435,6 +1447,146 @@ def _write_srp_comparison_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> Non
     })
 
 
+def _write_yearly_history_sheet(wb: WorkbookWriter, year: int, records: List[Dict[str, Any]]) -> None:
+    tab_colors = {2026: "0F766E", 2025: "4338CA", 2024: "64748B"}
+    sh = wb.add_sheet(f"Gecmis_{year}", freeze_row=0, show_gridlines=False, tab_color=tab_colors.get(year, "475569"))
+    total_cols = 15  # Etiket + Metrik + 12 ay + TOPLAM
+    is_live = (year == 2026)
+    src_note = (
+        "Canlı satis_hafiza.sqlite (yeni gün eklendikçe otomatik güncellenir)"
+        if is_live
+        else f"{year} Sanal Account (Account Bazlı — KDV Dahil = Net × 1,20)"
+    )
+    r = sh.write_banner(
+        f"{year} YILLIK AYLIK SATIŞ ÖZETİ (MARKA & KANAL BAZLI)",
+        f"Kaynak: {src_note}  •  Metrikler: Adet, Net Ciro (KDV H.), KDV Dahil Ciro, KDV Dahil OSF",
+        total_cols,
+    )
+
+    if not records:
+        sh.write(r, 1, f"{year} yılı için kayıtlı aylık geçmiş veri bulunamadı.", ST_INFO_BAR)
+        sh.merge(r, 1, r, total_cols, ST_INFO_BAR)
+        sh.set_row_height(r, 26)
+        return
+
+    tot_q = sum(x["qty"] for x in records)
+    tot_n = sum(x["net_sales"] for x in records)
+    tot_g = sum(x["gross_sales"] for x in records)
+    tot_osf = (tot_g / tot_q) if tot_q else 0.0
+
+    sh.set_row_height(r, 17); sh.set_row_height(r + 1, 26); sh.set_row_height(r + 2, 17)
+    _write_kpi_card(sh, r, 1, 3, f"{year} TOPLAM ADET", round(tot_q, 0), ST_KPI_VAL_INT, f"{len(records)} aylık marka×kanal kaydı")
+    _write_kpi_card(sh, r, 4, 7, f"{year} NET CİRO (KDV HARİÇ)", round(tot_n, 2), ST_KPI_VAL_TL, "Ocak – Aralık kümülatif")
+    _write_kpi_card(sh, r, 8, 11, f"{year} CİRO (KDV DAHİL)", round(tot_g, 2), ST_KPI_VAL_TL, "KDV dahil toplam")
+    _write_kpi_card(sh, r, 12, 15, f"{year} KDV DAHİL OSF", round(tot_osf, 2), ST_KPI_VAL_TL, "Ağırlıklı ortalama satış fiyatı")
+    r += 4
+    sh.set_row_height(r - 1, 8)
+
+    month_short = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"]
+
+    def _write_matrix_block(title: str, dim_label: str, key_field: str) -> None:
+        nonlocal r
+        r = sh.write_section_header(r, title, total_cols)
+        sh.write_row(
+            r,
+            [dim_label, "Metrik"] + month_short + ["TOPLAM"],
+            [ST_TH_LEFT, ST_TH_LEFT] + [ST_TH_RIGHT] * 13,
+            height=24,
+        )
+        r += 1
+
+        by_key: Dict[str, Dict[int, List[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0.0]))
+        key_totals: Dict[str, float] = defaultdict(float)
+        for rec in records:
+            kv = rec[key_field]
+            mo = int(rec["month"])
+            by_key[kv][mo][0] += rec["qty"]
+            by_key[kv][mo][1] += rec["net_sales"]
+            by_key[kv][mo][2] += rec["gross_sales"]
+            key_totals[kv] += rec["net_sales"]
+
+        for idx, kv in enumerate(sorted(by_key.keys(), key=lambda x: (-key_totals[x], x))):
+            z = (idx % 2 == 1)
+            st_lbl = ST_TEXT_BOLD
+            st_m_i = ST_INT_ZEBRA if z else ST_INT
+            st_m_tl = ST_TL_ZEBRA if z else ST_TL
+            md = by_key[kv]
+
+            r_qty, r_net, r_grs, r_osf = r, r + 1, r + 2, r + 3
+            sh.write_row(r_qty, [kv, "Adet"], [st_lbl, ST_TEXT_ZEBRA if z else ST_TEXT], height=18)
+            sh.write_row(r_net, ["", "Net Ciro (KDV H.)"], [ST_TEXT_MUTED, ST_TEXT_ZEBRA if z else ST_TEXT], height=18)
+            sh.write_row(r_grs, ["", "KDV Dahil Ciro"], [ST_TEXT_MUTED, ST_TEXT_ZEBRA if z else ST_TEXT], height=18)
+            sh.write_row(r_osf, ["", "KDV Dahil OSF"], [ST_TEXT_MUTED, ST_TEXT_ZEBRA if z else ST_TEXT], height=18)
+
+            sum_q = sum_n = sum_g = 0.0
+            for m in range(1, 13):
+                col = 2 + m
+                cl = col_letter(col)
+                q, n, g = md[m][0], md[m][1], md[m][2]
+                sum_q += q; sum_n += n; sum_g += g
+                sh.write(r_qty, col, round(q, 0) if q else 0, ST_INT_MUTED if q == 0 else st_m_i)
+                sh.write(r_net, col, round(n, 2) if n else 0, ST_TL_MUTED if n == 0 else st_m_tl)
+                sh.write(r_grs, col, round(g, 2) if g else 0, ST_TL_MUTED if g == 0 else st_m_tl)
+                osf_c = round(g / q, 2) if q else "-"
+                sh.write_formula(r_osf, col, f'IF({cl}{r_qty}=0,"-",{cl}{r_grs}/{cl}{r_qty})', ST_TL if q else ST_TEXT_MUTED, cached_val=osf_c)
+
+            sh.write_formula(r_qty, 15, f"SUM(C{r_qty}:N{r_qty})", ST_INT_BOLD, cached_val=round(sum_q, 0))
+            sh.write_formula(r_net, 15, f"SUM(C{r_net}:N{r_net})", ST_TL_BOLD, cached_val=round(sum_n, 2))
+            sh.write_formula(r_grs, 15, f"SUM(C{r_grs}:N{r_grs})", ST_TL_BOLD, cached_val=round(sum_g, 2))
+            osf_tot_c = round(sum_g / sum_q, 2) if sum_q else "-"
+            sh.write_formula(r_osf, 15, f'IF(O{r_qty}=0,"-",O{r_grs}/O{r_qty})', ST_TL_BOLD if sum_q else ST_TEXT_MUTED, cached_val=osf_tot_c)
+            r += 4
+        r += 1
+
+    _write_matrix_block(f"1. MARKA BAZLI AYLIK ÖZET — {year}", "Marka", "brand")
+    _write_matrix_block(f"2. KANAL BAZLI AYLIK ÖZET — {year}", "Kanal", "channel_label")
+
+    # Bolum 3: Marka x Kanal x Ay Duz Detay Tablosu (AutoFilter)
+    r = sh.write_section_header(r, f"3. MARKA × KANAL × AY DETAY TABLOSU — {year} ({len(records)} satır • Filtreli)", 8)
+    hdr_det = r
+    sh.write_row(
+        r,
+        ["Marka", "Kanal", "Ay No", "Ay", "Adet", "Net Ciro (KDV H.)", "KDV Dahil Ciro", "KDV Dahil OSF"],
+        [ST_TH_LEFT, ST_TH_LEFT, ST_TH_CENTER, ST_TH_CENTER, ST_TH_RIGHT, ST_TH_RIGHT, ST_TH_RIGHT, ST_TH_RIGHT],
+        height=23,
+    )
+    r += 1
+    det_start = r
+    for idx, rec in enumerate(sorted(records, key=lambda x: (x["brand"], x["channel_label"], x["month"]))):
+        z = (idx % 2 == 1)
+        q, n, g = rec["qty"], rec["net_sales"], rec["gross_sales"]
+        mo = int(rec["month"])
+        sh.write_row(
+            r,
+            [rec["brand"], rec["channel_label"], mo, MONTH_NAMES_TR.get(mo, str(mo)), round(q, 0), round(n, 2), round(g, 2)],
+            [
+                ST_TEXT_ZEBRA if z else ST_TEXT,
+                ST_TEXT_ZEBRA if z else ST_TEXT,
+                ST_TEXT_CENTER_ZEBRA if z else ST_TEXT_CENTER,
+                ST_TEXT_CENTER_ZEBRA if z else ST_TEXT_CENTER,
+                ST_INT_ZEBRA if z else ST_INT,
+                ST_TL_ZEBRA if z else ST_TL,
+                ST_TL_ZEBRA if z else ST_TL,
+            ],
+            height=18,
+        )
+        sh.write_formula(r, 8, f'IF(E{r}=0,"-",G{r}/E{r})', ST_TL if q else ST_TEXT_MUTED, cached_val=round(g / q, 2) if q else "-")
+        r += 1
+    det_end = r - 1
+    if det_end >= det_start:
+        sh.auto_filter = (hdr_det, 1, det_end, 8)
+        sh.write_row(r, ["TOPLAM", f"{len(records)} satır", "", ""], [ST_TEXT_TOTAL] * 4, height=22)
+        sh.write_formula(r, 5, f"SUM(E{det_start}:E{det_end})", ST_INT_TOTAL, cached_val=round(tot_q, 0))
+        sh.write_formula(r, 6, f"SUM(F{det_start}:F{det_end})", ST_TL_TOTAL, cached_val=round(tot_n, 2))
+        sh.write_formula(r, 7, f"SUM(G{det_start}:G{det_end})", ST_TL_TOTAL, cached_val=round(tot_g, 2))
+        sh.write_formula(r, 8, f'IF(E{r}=0,"-",G{r}/E{r})', ST_TL_TOTAL if tot_q else ST_TEXT_TOTAL, cached_val=round(tot_osf, 2) if tot_q else "-")
+
+    widths = {1: 24.0, 2: 18.0}
+    for i in range(3, 16):
+        widths[i] = 14.5
+    sh.set_col_widths(widths)
+
+
 def generate_excel_report(data: Dict[str, Any], out_path: Path) -> Path:
     wb = WorkbookWriter()
     _write_exec_summary_sheet(wb, data)
@@ -1466,6 +1618,12 @@ def generate_excel_report(data: Dict[str, Any], out_path: Path) -> Path:
         )
 
     _write_audit_and_raw_sheet(wb, data)
+
+    # En sonda 3 yillik gecmis sayfasi (default olarak her raporda olusur)
+    yh = data.get("yearly_history", {})
+    for yr in (2026, 2025, 2024):
+        _write_yearly_history_sheet(wb, yr, yh.get(yr, []))
+
     data["generated_sheets"] = [s.name for s in wb.sheets]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(out_path))

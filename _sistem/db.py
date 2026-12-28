@@ -77,6 +77,23 @@ class SalesDB:
             )
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS monthly_history (
+                year INTEGER NOT NULL,
+                month INTEGER NOT NULL,
+                brand TEXT NOT NULL,
+                channel_key TEXT NOT NULL,
+                channel_label TEXT NOT NULL,
+                qty REAL NOT NULL DEFAULT 0.0,
+                net_sales REAL NOT NULL DEFAULT 0.0,
+                gross_sales REAL NOT NULL DEFAULT 0.0,
+                source_file TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (year, month, brand, channel_key)
+            )
+            """
+        )
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_mhist_year ON monthly_history(year)")
         # Tek seferlik migrasyon: eski takip arsivindeki 3P+D2C kayitlarini Hepsiburada_3P'den ayir
         cur.execute(
             "UPDATE daily_sales_lines SET channel_key = 'Eski_Arsiv_3P' "
@@ -327,3 +344,66 @@ class SalesDB:
             (start_date, end_date),
         ).fetchall()
         return {r["brand"]: float(r["net_sales"]) for r in rows}
+
+    def replace_monthly_history(self, year: int, records: Sequence[Dict[str, Any]]) -> None:
+        """Bir yil icin monthly_history tablosunu idempotent olarak degistirir."""
+        cur = self.conn.cursor()
+        cur.execute("DELETE FROM monthly_history WHERE year = ?", (year,))
+        if records:
+            cur.executemany(
+                """
+                INSERT INTO monthly_history (
+                    year, month, brand, channel_key, channel_label, qty, net_sales, gross_sales, source_file
+                ) VALUES (
+                    :year, :month, :brand, :channel_key, :channel_label, :qty, :net_sales, :gross_sales, :source_file
+                )
+                """,
+                records,
+            )
+        self.conn.commit()
+
+    def get_monthly_history(self, year: int) -> List[Dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT year, month, brand, channel_key, channel_label, qty, net_sales, gross_sales, source_file
+            FROM monthly_history
+            WHERE year = ?
+            ORDER BY brand, channel_key, month
+            """,
+            (year,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_yearly_live_monthly(self, year: int) -> List[Dict[str, Any]]:
+        """Canli daily_sales_lines tablosundan secilen yilin aylik (marka x kanal) ozetini dondurur."""
+        prefix = f"{year}-"
+        rows = self.conn.execute(
+            """
+            SELECT
+                CAST(substr(report_date, 6, 2) AS INTEGER) AS month,
+                brand,
+                channel_key,
+                COALESCE(SUM(qty), 0) AS qty,
+                COALESCE(SUM(net_sales), 0) AS net_sales,
+                COALESCE(SUM(gross_sales), 0) AS gross_sales
+            FROM daily_sales_lines
+            WHERE report_date LIKE ?
+            GROUP BY month, brand, channel_key
+            ORDER BY brand, channel_key, month
+            """,
+            (prefix + "%",),
+        ).fetchall()
+        return [
+            {
+                "year": year,
+                "month": int(r["month"]),
+                "brand": r["brand"],
+                "channel_key": r["channel_key"],
+                "channel_label": r["channel_key"],
+                "qty": float(r["qty"]),
+                "net_sales": float(r["net_sales"]),
+                "gross_sales": float(r["gross_sales"]),
+                "source_file": "satis_hafiza.sqlite (Canlı)",
+            }
+            for r in rows
+        ]
