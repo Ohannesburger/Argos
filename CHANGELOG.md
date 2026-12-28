@@ -2,6 +2,10 @@
 
 Format: `MAJOR.MINOR.PATCH`
 
+## v1.4.0 — 2026-12-28
+- **Yıllık Geçmiş Özet Sekmeleri (`Gecmis_2026`, `Gecmis_2025`, `Gecmis_2024`):** Her günlük Excel raporunun en sonunda varsayılan olarak aylık **Marka** ve **Kanal** bazlı `Adet`, `Net Ciro (KDV H.)`, `KDV Dahil Ciro` ve `KDV Dahil OSF` özetleri ile filtreli detay tablosu üretilir.
+- **Canlı 2026 + `monthly_history` Tablosu:** `2024` ve `2025` Sanal Account verileri SQLite `monthly_history` tablosuna `cli.py import-history` komutuyla yüklenir; `2026` sekmesi canlı `daily_sales_lines` üzerinden her yeni günde otomatik güncellenir.
+
 ## v1.3.0 — 2026-12-25
 - **Günlük Odaklı Sadeleştirme:** Haftalık ve aylık raporlama şimdilik kaldırıldı (`Gunluk Rapor Olustur.bat` tek akış).
 - **Formüllü & Filtreli Excel:** Tüm özet, matris, trend, SRP, kanal ve ham veri tablolarında gerçek Excel `SUM`/`IF` formülleri (cached value + `fullCalcOnLoad="1"`), `AutoFilter` ve dinamik satır yüksekliği eklendi.

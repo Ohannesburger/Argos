@@ -1,6 +1,6 @@
 # Argos — Günlük E-Ticaret Satış Raporlama Otomasyonu
 
-![Version](https://img.shields.io/badge/version-v1.3.0-1B365D?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.4.0-1B365D?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.9%2B%20stdlib-2C5282?style=flat-square)
 ![Dependencies](https://img.shields.io/badge/dependencies-zero-15803D?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-475569?style=flat-square)
