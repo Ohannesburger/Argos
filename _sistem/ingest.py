@@ -205,6 +205,10 @@ def _filter_qlik_row(brand_raw: str, sub_cat: str, sku_name: str, sku_id: str, c
     snf = tr_fold(sku_name)
     sid = (sku_id or "").strip().upper()
 
+    global_excl = {s.strip().upper() for s in rules.get("excluded_skus", []) if str(s).strip()}
+    if sid and sid in global_excl:
+        return False, f"{brand_raw.strip() or 'Diğer'} (Portföy Dışı)", "global_excluded_sku"
+
     owned = {tr_fold(k): v for k, v in rules.get("full_owned_brands", {}).items()}
     if bf in owned:
         return True, owned[bf], "full_owned"

@@ -2,6 +2,12 @@
 
 Format: `MAJOR.MINOR.PATCH`
 
+## v1.4.1 — 2026-12-28
+- **`sku_aliases` Tablosu & Stok Raporu Eşleştirmesi:** SQLite `sku_aliases` tablosu eklendi; `match_srp_with_method()` içinde `SKU` → `Alias` (HB 1P kodu, barkod, üretici kodu) → `Üretici Kodu` → `Model Kodu` (normalize kök) sırasıyla eşleşme sağlanıyor.
+- **`Case 4U` SRP Hariç Tutma:** `build_srp_comparison()` varsayılan olarak `Case 4U` satırlarını SRP eşleştirmesinden atlar (`skip_brands=("case 4u", "case4u")`).
+- **Global Qlik 1P `excluded_skus` Filtresi:** `config.json` içindeki `qlik_1p_rules.excluded_skus` listesi `_filter_qlik_row()` başında kontrol edilir; portföy dışı SKU'lar tüm raporlardan otomatik hariç tutulur.
+- **Test Güncellemesi:** `test_argos.py` içine `sku_aliases` ve `Case 4U` atlama testleri eklendi.
+
 ## v1.4.0 — 2026-12-28
 - **Yıllık Geçmiş Özet Sekmeleri (`Gecmis_2026`, `Gecmis_2025`, `Gecmis_2024`):** Her günlük Excel raporunun en sonunda varsayılan olarak aylık **Marka** ve **Kanal** bazlı `Adet`, `Net Ciro (KDV H.)`, `KDV Dahil Ciro` ve `KDV Dahil OSF` özetleri ile filtreli detay tablosu üretilir.
 - **Canlı 2026 + `monthly_history` Tablosu:** `2024` ve `2025` Sanal Account verileri SQLite `monthly_history` tablosuna `cli.py import-history` komutuyla yüklenir; `2026` sekmesi canlı `daily_sales_lines` üzerinden her yeni günde otomatik güncellenir.

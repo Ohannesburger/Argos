@@ -94,6 +94,18 @@ class SalesDB:
             """
         )
         cur.execute("CREATE INDEX IF NOT EXISTS idx_mhist_year ON monthly_history(year)")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sku_aliases (
+                external_sku TEXT PRIMARY KEY,
+                canonical_sku TEXT NOT NULL,
+                mfg_code TEXT NOT NULL DEFAULT '',
+                barcode TEXT NOT NULL DEFAULT '',
+                brand TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'stock_report'
+            )
+            """
+        )
         # Tek seferlik migrasyon: eski takip arsivindeki 3P+D2C kayitlarini Hepsiburada_3P'den ayir
         cur.execute(
             "UPDATE daily_sales_lines SET channel_key = 'Eski_Arsiv_3P' "
@@ -407,3 +419,27 @@ class SalesDB:
             }
             for r in rows
         ]
+
+    def upsert_sku_aliases(self, aliases: Sequence[Dict[str, Any]]) -> int:
+        if not aliases:
+            return 0
+        cur = self.conn.cursor()
+        cur.executemany(
+            """
+            INSERT INTO sku_aliases (external_sku, canonical_sku, mfg_code, barcode, brand, source)
+            VALUES (:external_sku, :canonical_sku, :mfg_code, :barcode, :brand, :source)
+            ON CONFLICT(external_sku) DO UPDATE SET
+              canonical_sku=excluded.canonical_sku,
+              mfg_code=CASE WHEN excluded.mfg_code != '' THEN excluded.mfg_code ELSE sku_aliases.mfg_code END,
+              barcode=CASE WHEN excluded.barcode != '' THEN excluded.barcode ELSE sku_aliases.barcode END,
+              brand=CASE WHEN excluded.brand != '' THEN excluded.brand ELSE sku_aliases.brand END,
+              source=excluded.source
+            """,
+            aliases,
+        )
+        self.conn.commit()
+        return len(aliases)
+
+    def get_sku_aliases(self) -> Dict[str, str]:
+        rows = self.conn.execute("SELECT external_sku, canonical_sku FROM sku_aliases").fetchall()
+        return {str(r["external_sku"]).strip().upper(): str(r["canonical_sku"]).strip().upper() for r in rows}

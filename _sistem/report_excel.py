@@ -343,7 +343,8 @@ def build_report_data(
     # SRP (KDV Dahil OSF vs Regular / Kampanya SRP oransal fark)
     srp_path = find_srp_file(Path(__file__).resolve().parent.parent)
     srp_catalog = load_srp_catalog(srp_path)
-    srp_rows = build_srp_comparison(period_lines, srp_catalog, ch_meta) if srp_catalog["by_sku"] else []
+    sku_aliases = db.get_sku_aliases() if hasattr(db, "get_sku_aliases") else {}
+    srp_rows = build_srp_comparison(period_lines, srp_catalog, ch_meta, sku_aliases=sku_aliases) if srp_catalog["by_sku"] else []
     srp_by_key = {(s["brand"], s["channel_key"], s["seller"], s["sku"]): s for s in srp_rows}
 
     # Top SKU (donem)

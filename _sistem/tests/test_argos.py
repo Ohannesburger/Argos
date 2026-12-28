@@ -199,6 +199,35 @@ class ArgosTestSuite(unittest.TestCase):
             self.assertEqual(srp_rows[0]["match_method"], "Üretici Kodu")
             self.assertEqual(srp_rows[0]["status"], "KAMPANYA ALTI")
 
+            # sku_aliases + skip_brands=("case 4u", "case4u") testi
+            alias_lines = [
+                {
+                    "report_date": "2026-12-23", "model_group": "1P Retail", "channel_key": "HB_1P_Retail",
+                    "sub_channel": "HB 1P", "seller": "Hepsiburada (1P)", "brand": "MarkaA",
+                    "category": "Cat", "sku": "HBCV_ALIAS_1", "product_name": "Ürün Farklı İsim",
+                    "order_no": "", "qty": 1, "net_sales": 750.0, "gross_sales": 900.0,
+                    "add_to_cart": 0, "add_to_list": 0, "is_return": 0,
+                    "source_type": "raw_qlik", "source_file": "q.xlsx",
+                },
+                {
+                    "report_date": "2026-12-23", "model_group": "3P Pazaryeri", "channel_key": "Trendyol_3P",
+                    "sub_channel": "Trendyol", "seller": "Ana Mağaza", "brand": "Case 4U",
+                    "category": "Cat", "sku": "C4U-001", "product_name": "Kılıf",
+                    "order_no": "O1", "qty": 1, "net_sales": 100.0, "gross_sales": 120.0,
+                    "add_to_cart": 0, "add_to_list": 0, "is_return": 0,
+                    "source_type": "raw_entegra", "source_file": "e.xlsx",
+                },
+            ]
+            srp_alias_rows = build_srp_comparison(
+                alias_lines,
+                cat,
+                {c["key"]: c for c in cfg["fixed_channels"]},
+                sku_aliases={"HBCV_ALIAS_1": "SKU-1"},
+            )
+            self.assertEqual(len(srp_alias_rows), 1)
+            self.assertEqual(srp_alias_rows[0]["match_method"], "Alias")
+            self.assertEqual(srp_alias_rows[0]["srp_sku"], "SKU-1")
+
             # Uctan uca Excel + Email (Top 10 ve 0-satis kompakt)
             sample_lines = []
             for i in range(1, 13):
