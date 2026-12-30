@@ -331,6 +331,58 @@ class ArgosTestSuite(unittest.TestCase):
             self.assertEqual(db2.get_sku_aliases().get("HBCV_UNMATCHED"), "SKU-1")
             db2.close()
 
+    def test_mtd_channel_rows_include_previous_day_legacy_and_sellers(self) -> None:
+        from report_excel import build_report_data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = SalesDB(root / "satis_hafiza.sqlite")
+            db.replace_entegra_day(
+                "2026-12-28",
+                [
+                    {
+                        "report_date": "2026-12-28", "model_group": "3P Pazaryeri", "channel_key": "Eski_Arsiv_3P",
+                        "sub_channel": "Eski Arşiv", "seller": "Arşiv", "brand": "Solix",
+                        "category": "Cat", "sku": "SKU-LEGACY", "product_name": "Legacy",
+                        "order_no": "L1", "qty": 2, "net_sales": 5000.0, "gross_sales": 6000.0,
+                        "add_to_cart": 0, "add_to_list": 0, "is_return": 0,
+                        "source_type": "legacy", "source_file": "old.xlsx",
+                    },
+                    {
+                        "report_date": "2026-12-28", "model_group": "3P Pazaryeri", "channel_key": "Hepsiburada_3P",
+                        "sub_channel": "HB 3P", "seller": "Ezviz Mağaza", "brand": "Ezviz",
+                        "category": "Cat", "sku": "SKU-EZ", "product_name": "Cam",
+                        "order_no": "E1", "qty": 1, "net_sales": 1200.0, "gross_sales": 1440.0,
+                        "add_to_cart": 0, "add_to_list": 0, "is_return": 0,
+                        "source_type": "raw_entegra", "source_file": "e.xlsx",
+                    },
+                ],
+                [],
+                source_sig="s1",
+            )
+            db.replace_entegra_day(
+                "2026-12-29",
+                [
+                    {
+                        "report_date": "2026-12-29", "model_group": "3P Pazaryeri", "channel_key": "Hepsiburada_3P",
+                        "sub_channel": "HB 3P", "seller": "Sanal İletişim", "brand": "Solix",
+                        "category": "Cat", "sku": "SKU-SNL", "product_name": "Power",
+                        "order_no": "S1", "qty": 1, "net_sales": 3000.0, "gross_sales": 3600.0,
+                        "add_to_cart": 0, "add_to_list": 0, "is_return": 0,
+                        "source_type": "raw_entegra", "source_file": "e2.xlsx",
+                    },
+                ],
+                [],
+                source_sig="s2",
+            )
+            cfg = json.loads((Path(__file__).resolve().parent.parent / "config.example.json").read_text(encoding="utf-8"))
+            payload = build_report_data("daily", "2026-12-29", "2026-12-29", "2026-12-28", "2026-12-28", db, cfg)
+            db.close()
+
+            self.assertAlmostEqual(sum(r["mtd_net"] for r in payload["channel_rows"]), payload["mtd_net"], places=2)
+            self.assertTrue(any(r["channel_key"] == "Eski_Arsiv_3P" and r["mtd_net"] == 5000.0 for r in payload["channel_rows"]))
+            self.assertTrue(any(r["channel_key"] == "Hepsiburada_3P" and r["seller"] == "Ezviz Mağaza" and r["mtd_net"] == 1200.0 for r in payload["channel_rows"]))
+
 
 if __name__ == "__main__":
     unittest.main()

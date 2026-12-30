@@ -2,6 +2,9 @@
 
 Format: `MAJOR.MINOR.PATCH`
 
+## v1.5.2 — 2026-12-30
+- **`01_Yonetici_Ozeti` Tablo 1 MTD Toplam Düzeltmesi (`report_excel.py`):** Ayın önceki günlerinde satışı olup rapor gününde 0 satış gösteren `Eski_Arsiv_3P` / `Diger_Kanallar` kanalları ile aynı kanalda önceki günlerde satışı bulunan satıcılar Tablo 1'de korunarak Excel `I32` MTD toplam formülünün eksik hesaplaması giderildi.
+
 ## v1.5.1 — 2026-12-30
 - **`Gunluk Rapor Olustur.bat` Yol Kaçış Düzeltmesi:** `%~dp0` sonundaki `\` karakterinin `wt.exe -d "%~dp0"` içinde `\"` kaçış hatası üretmesi giderildi; `--` ayırıcı ve göreceli `_sistem\run_daily.ps1` yolu kullanıldı.
 - **`_sistem/run_daily.ps1` UTF-8 BOM:** Windows PowerShell 5.1'de Türkçe karakterlerin ve kutu çizgilerinin doğru okunması için UTF-8 BOM eklendi.

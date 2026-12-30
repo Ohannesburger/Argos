@@ -214,8 +214,8 @@ def build_report_data(
         ch_mtd_net[ln["channel_key"]] += ln["net_sales"]
         ch_mtd_site_net[(ln["channel_key"], ln["seller"])] += ln["net_sales"]
 
-    has_other_channel = any(x["channel_key"] == "Diger_Kanallar" for x in period_lines)
-    has_legacy_channel = any(x["channel_key"] == "Eski_Arsiv_3P" for x in period_lines)
+    has_other_channel = any(x["channel_key"] == "Diger_Kanallar" for x in mtd_lines) or any(x["channel_key"] == "Diger_Kanallar" for x in period_lines)
+    has_legacy_channel = any(x["channel_key"] == "Eski_Arsiv_3P" for x in mtd_lines) or any(x["channel_key"] == "Eski_Arsiv_3P" for x in period_lines)
     channel_rows: List[Dict[str, Any]] = []
     for model_name in ("1P Retail", "3P Pazaryeri", "D2C Online"):
         group_chs = [ch for ch in fixed_channels if ch["model"] == model_name]
@@ -231,6 +231,9 @@ def build_report_data(
                 seen_sites = list(fixed_sites)
                 for x in c_lines:
                     if x["seller"] not in seen_sites:
+                        seen_sites.append(x["seller"])
+                for x in mtd_lines:
+                    if x["channel_key"] == ck and x["seller"] not in seen_sites:
                         seen_sites.append(x["seller"])
                 for site in seen_sites:
                     slines = [x for x in c_lines if x["seller"] == site]
@@ -252,7 +255,8 @@ def build_report_data(
                     })
                 continue
 
-            if not c_lines:
+            mtd_sellers = [s for (k, s), v in ch_mtd_site_net.items() if k == ck and abs(v) > 1e-9]
+            if not c_lines and not mtd_sellers:
                 channel_rows.append({
                     "model": model_name,
                     "channel_key": ck,
@@ -271,7 +275,12 @@ def build_report_data(
             by_seller: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
             for x in c_lines:
                 by_seller[x["seller"]].append(x)
-            for seller_name, slines in sorted(by_seller.items(), key=lambda kv: -sum(z["net_sales"] for z in kv[1])):
+            all_sellers = set(by_seller.keys()) | set(mtd_sellers)
+            for seller_name in sorted(
+                all_sellers,
+                key=lambda s: (-sum(z["net_sales"] for z in by_seller.get(s, [])), -ch_mtd_site_net.get((ck, s), 0.0), s),
+            ):
+                slines = by_seller.get(seller_name, [])
                 q = sum(x["qty"] for x in slines)
                 n = sum(x["net_sales"] for x in slines)
                 g = sum(x["gross_sales"] for x in slines)
