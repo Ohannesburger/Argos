@@ -2,6 +2,15 @@
 
 Format: `MAJOR.MINOR.PATCH`
 
+## v1.5.0 — 2026-12-30
+- **Modern PowerShell Çalıştırıcı (`_sistem/run_daily.ps1` + `Gunluk Rapor Olustur.bat`):** Windows Terminal (`wt.exe`) + PowerShell (`pwsh.exe` / `powershell.exe`) üzerinden UTF-8, ANSI renkli ve modern kutulu çalıştırma arayüzüne geçildi.
+- **Akıllı Etkileşimli Akış (`cli.py daily --interactive`):**
+  1. **Boş `Ham/` Menüsü:** Yeni ham dosya yoksa `[1]` son günü yenile, `[2]` bu ayın tüm raporlarını toplu güncelle, `[0]` çıkış seçenekleri sunulur.
+  2. **Eksik Kaynak Onayı:** Yalnızca 1P veya yalnızca 3P verisi varsa 0 satış varsayarak `[D]` Devam / `[I]` İptal sorulur.
+  3. **Yeni/Tanımsız 1P SKU Kararı:** Allowlist dışı SKU tespitinde `[E]` Portföye Ekle / `[H]` Hariç Tut (`excluded_skus`) / `[A]` Atla ile `config.json` otomatik güncellenir.
+  4. **SRP Eşleşmeyen SKU Hızlı Giriş:** `SRP YOK` çıkan SKU'lar için `SNL...` kodu girilip `sku_aliases` tablosuna kaydedilebilir.
+  5. **Rapor Sonu Hızlı Aksiyon Menüsü:** `[M]` Mail taslağını aç, `[E]` Excel'i aç, `[K]` Klasörü aç, `[Enter]` Kapat.
+
 ## v1.4.2 — 2026-12-30
 - **HeroUI Tasarım Güncellemesi (Excel & Mail):**
   - `xlsx_engine.py` & `report_excel.py`: 59 stil indeksi korunarak HeroUI Zinc/Light paleti (`#18181B` banner, `#F4F4F5` açık tablo başlıkları, `#FFFFFF` KPI kartları, `#E4E4E7` ince ızgara, soft durum/grup dolguları) uygulandı.

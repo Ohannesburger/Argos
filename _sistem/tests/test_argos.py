@@ -8,6 +8,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -16,7 +17,7 @@ SISTEM_DIR = Path(__file__).resolve().parent.parent
 if str(SISTEM_DIR) not in sys.path:
     sys.path.insert(0, str(SISTEM_DIR))
 
-from cli import ConfigError, load_config, validate_config
+from cli import ConfigError, load_config, run_daily, validate_config
 from db import SalesDB
 from ingest import ingest_raw_folder, parse_entegra_file, parse_qlik_file, seed_legacy_tracker
 from report_email import build_html_body, generate_email_outputs
@@ -268,6 +269,67 @@ class ArgosTestSuite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ConfigError):
                 load_config(Path(tmp))
+
+    def test_interactive_prompts_empty_inbox_missing_source_and_srp_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sistem = root / "_sistem"
+            ref_dir = sistem / "Referans"
+            ham_dir = root / "Ham"
+            sistem.mkdir(parents=True)
+            ref_dir.mkdir(parents=True)
+            ham_dir.mkdir(parents=True)
+
+            cfg = _sample_config()
+            (sistem / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+            srp_xlsx = ref_dir / "SRP - Tüm Markalar.xlsx"
+            _write_simple_xlsx(
+                srp_xlsx,
+                "Sayfa1",
+                [
+                    ["SKU", "Üretici Kodu", "Marka", "Kategori", "Ürün", "C6", "C7", "C8", "C9", "reg/kamp", "C11", "C12", "ONLINE TESKF"],
+                    ["SKU-1", "MFG100", "MarkaA", "Cat", "Prod 1", "", "", "", "", "Regular", "", "", 1200],
+                    ["SKU-1", "MFG100", "MarkaA", "Cat", "Prod 1", "", "", "", "", "Kampanya", "", "", 1000],
+                ],
+            )
+
+            db = SalesDB(sistem / "satis_hafiza.sqlite")
+            db.replace_qlik_day(
+                "2026-12-23",
+                [{
+                    "report_date": "2026-12-23", "model_group": "1P Retail", "channel_key": "HB_1P_Retail",
+                    "sub_channel": "HB 1P", "seller": "Hepsiburada (1P)", "brand": "MarkaA",
+                    "category": "Cat", "sku": "HBCV_UNMATCHED", "product_name": "Bilinmeyen İsim",
+                    "order_no": "", "qty": 1, "net_sales": 750.0, "gross_sales": 900.0,
+                    "add_to_cart": 0, "add_to_list": 0, "is_return": 0,
+                    "source_type": "raw_qlik", "source_file": "q.xlsx",
+                }],
+                [],
+                source_sig="q1",
+            )
+            db.close()
+
+            # 1) Bos Ham/ + "0" -> cikis, rapor uretmez
+            with patch("builtins.input", side_effect=["0"]):
+                rc = run_daily(root, None, False, interactive=True)
+            self.assertEqual(rc, 0)
+            self.assertFalse((root / "2026-12 Aralik" / "23" / "Gunluk_Satis_Raporu_2026-12-23.xlsx").exists())
+
+            # 2) Tek kaynak eksik uyarisi + "I" -> iptal eder
+            with patch("builtins.input", side_effect=["I"]):
+                rc = run_daily(root, "2026-12-23", False, interactive=True)
+            self.assertEqual(rc, 0)
+            self.assertFalse((root / "2026-12 Aralik" / "23" / "Gunluk_Satis_Raporu_2026-12-23.xlsx").exists())
+
+            # 3) Eksik kaynak "D" + SRP eslesmeyen SKU icin "SKU-1" + hizli aksiyon "" -> alias kaydeder ve rapor uretir
+            with patch("builtins.input", side_effect=["D", "SKU-1", ""]):
+                rc = run_daily(root, "2026-12-23", False, interactive=True)
+            self.assertEqual(rc, 0)
+            self.assertTrue((root / "2026-12 Aralik" / "23" / "Gunluk_Satis_Raporu_2026-12-23.xlsx").is_file())
+            db2 = SalesDB(sistem / "satis_hafiza.sqlite")
+            self.assertEqual(db2.get_sku_aliases().get("HBCV_UNMATCHED"), "SKU-1")
+            db2.close()
 
 
 if __name__ == "__main__":

@@ -341,7 +341,8 @@ def build_report_data(
     brand_rows.sort(key=lambda r: (-r["net_tot"], -r["mtd_net"], r["brand"]))
 
     # SRP (KDV Dahil OSF vs Regular / Kampanya SRP oransal fark)
-    srp_path = find_srp_file(Path(__file__).resolve().parent.parent)
+    ref_root = db.db_path.parent.parent if hasattr(db, "db_path") and db.db_path else Path(__file__).resolve().parent.parent
+    srp_path = find_srp_file(ref_root)
     srp_catalog = load_srp_catalog(srp_path)
     sku_aliases = db.get_sku_aliases() if hasattr(db, "get_sku_aliases") else {}
     srp_rows = build_srp_comparison(period_lines, srp_catalog, ch_meta, sku_aliases=sku_aliases) if srp_catalog["by_sku"] else []

@@ -248,12 +248,190 @@ def sync_all_day_ham_folders(root_dir: Path, db: SalesDB, config: Dict[str, Any]
     return synced
 
 
-def _open_folder_if_requested(folder: Path, enabled: bool) -> None:
-    if enabled and os.name == "nt":
+def _ansi(text: str, code: str) -> str:
+    if os.environ.get("ARGOS_ANSI") == "1":
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def _save_config(root_dir: Path, config: Dict[str, Any]) -> None:
+    cfg_path = root_dir / "_sistem" / "config.json"
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+
+def _open_path(path: Path) -> None:
+    if os.name == "nt":
         try:
-            os.startfile(str(folder))  # type: ignore[attr-defined]
+            os.startfile(str(path))  # type: ignore[attr-defined]
         except Exception:
             pass
+
+
+def _open_folder_if_requested(folder: Path, enabled: bool) -> None:
+    if enabled:
+        _open_path(folder)
+
+
+def _prompt_empty_inbox(db: SalesDB, latest: str) -> List[str]:
+    ym = latest[:7]
+    month_dates = [
+        r[0]
+        for r in db.conn.execute(
+            "SELECT DISTINCT report_date FROM daily_sales_lines "
+            "WHERE report_date LIKE ? AND source_type != 'legacy_tracker' "
+            "ORDER BY report_date",
+            (f"{ym}-%",),
+        ).fetchall()
+    ]
+    if not month_dates:
+        month_dates = [latest]
+    print(_ansi("\n╭──────────────────────────────────────────────────────────────────╮", "33"))
+    print(_ansi("│  [BİLGİ] Ham/ klasörü boş — yeni ham satış dosyası bulunamadı.   │", "33"))
+    print(_ansi("╰──────────────────────────────────────────────────────────────────╯", "33"))
+    print(f"  [1] Son günü ({latest}) yeni sisteme göre yeniden üret")
+    print(f"  [2] Bu ayın tüm eski raporlarını ({len(month_dates)} gün: {month_dates[0]} .. {month_dates[-1]}) toplu güncelle")
+    print("  [0] Çıkış (varsayılan)")
+    ans = input("  Seçiminiz [0]: ").strip()
+    if ans == "1":
+        return [latest]
+    if ans == "2":
+        return month_dates
+    print("  İşlem iptal edildi. Çıkılıyor.")
+    return []
+
+
+def _prompt_missing_sources(data: Dict[str, Any]) -> bool:
+    print(_ansi("\n╭──────────────────────────────────────────────────────────────────╮", "33"))
+    print(_ansi(f"│  [UYARI] EKSİK KAYNAK TESPİT EDİLDİ ({data['period_label']})              │", "33"))
+    print(_ansi("╰──────────────────────────────────────────────────────────────────╯", "33"))
+    for msg in data.get("missing_sources", []):
+        print(f"  • {msg}")
+    print("  Devam ederseniz eksik kanal(lar) 0 satış varsayılarak rapor oluşturulacak.")
+    ans = input("  [D] Devam et / [I] İptal et [I]: ").strip().lower()
+    if ans == "d":
+        return True
+    print("  Rapor oluşturma iptal edildi.")
+    return False
+
+
+_NEW_SKU_RE = re.compile(r"\(([^)]+)\):\s*([A-Za-z0-9._-]+)\s*-\s*(.+)$")
+
+
+def _prompt_new_1p_skus(
+    root_dir: Path,
+    day_dir: Path,
+    data: Dict[str, Any],
+    db: SalesDB,
+    config: Dict[str, Any],
+) -> bool:
+    raw_audits = [a for a in data.get("audits", []) if a.get("event_type") in ("qlik_new_sku", "qlik_new_ezviz_sku")]
+    if not raw_audits:
+        return False
+
+    seen_sids = set()
+    candidates: List[Tuple[str, str, str]] = []
+    for a in raw_audits:
+        m = _NEW_SKU_RE.search(a.get("detail", ""))
+        if not m:
+            continue
+        br, sid, sname = m.group(1).strip(), m.group(2).strip().upper(), m.group(3).strip()
+        if sid not in seen_sids:
+            seen_sids.add(sid)
+            candidates.append((br, sid, sname))
+
+    if not candidates:
+        return False
+
+    print(_ansi(f"\n[YENİ 1P SKU] Allowlist dışında {len(candidates)} tanımsız SKU tespit edildi:", "36"))
+    rules = config.setdefault("qlik_1p_rules", {})
+    changed_cfg = False
+    need_reingest = False
+
+    for br, sid, sname in candidates:
+        print(f"  • {br} | {sid} | {sname[:55]}")
+        ans = input("    [E] Portföye Ekle / [H] Hariç Tut / [A] Atla [A]: ").strip().lower()
+        if ans == "e":
+            allow_map = rules.setdefault("sku_allowlist_brands", {})
+            target_key = None
+            for k, v in allow_map.items():
+                if tr_fold(k) == tr_fold(br) or tr_fold(v.get("canonical_brand", "")) == tr_fold(br):
+                    target_key = k
+                    break
+            if target_key is None:
+                target_key = tr_fold(br)
+                allow_map[target_key] = {"canonical_brand": br, "allow_skus": [], "known_excluded_skus": []}
+            allow_list = allow_map[target_key].setdefault("allow_skus", [])
+            if sid not in {s.upper() for s in allow_list}:
+                allow_list.append(sid)
+                changed_cfg = True
+                need_reingest = True
+        elif ans == "h":
+            excl_list = rules.setdefault("excluded_skus", [])
+            if sid not in {s.upper() for s in excl_list}:
+                excl_list.append(sid)
+                changed_cfg = True
+            db.conn.execute("DELETE FROM daily_sales_lines WHERE UPPER(sku) = ?", (sid,))
+            db.conn.commit()
+            need_reingest = True
+
+    if changed_cfg:
+        _save_config(root_dir, config)
+        print("  [OK] config.json güncellendi.")
+    if need_reingest and (day_dir / "Ham").is_dir() and list_raw_xlsx_files(day_dir / "Ham"):
+        ingest_raw_folder(day_dir / "Ham", db, config, force=True)
+    return need_reingest
+
+
+def _prompt_unmatched_srp(data: Dict[str, Any], db: SalesDB) -> bool:
+    unmatched = [s for s in data.get("srp_rows", []) if s.get("status") == "SRP YOK"]
+    if not unmatched:
+        return False
+
+    seen = set()
+    uniq: List[Dict[str, Any]] = []
+    for s in unmatched:
+        su = s["sku"].strip().upper()
+        if su not in seen:
+            seen.add(su)
+            uniq.append(s)
+
+    print(_ansi(f"\n[SRP EŞLEŞTİRME] {len(uniq)} SKU SRP dosyasında eşleşmedi:", "36"))
+    added: List[Dict[str, Any]] = []
+    for s in uniq:
+        print(f"  • {s['brand']} | {s['sku']} | {s['product_name'][:52]}")
+        code = input("    Eşleşen SNL kodu (atlamak için Enter, tümünü geçmek için 'q'): ").strip()
+        if code.lower() == "q":
+            break
+        if code:
+            added.append({
+                "external_sku": s["sku"].strip().upper(),
+                "canonical_sku": code.upper(),
+                "mfg_code": "",
+                "barcode": "",
+                "brand": s["brand"],
+                "source": "manual:interactive",
+            })
+    if added:
+        db.upsert_sku_aliases(added)
+        print(f"  [OK] {len(added)} SKU alias kaydedildi.")
+        return True
+    return False
+
+
+def _prompt_post_report_actions(xlsx_path: Path, eml_path: Path, day_dir: Path) -> None:
+    while True:
+        print(_ansi("  Hızlı İşlem:", "36") + " [M] Mail taslağını aç  |  [E] Excel'i aç  |  [K] Klasörü aç  |  [Enter] Kapat")
+        ans = input("  Seçiminiz: ").strip().lower()
+        if not ans:
+            break
+        if ans == "m":
+            _open_path(eml_path)
+        elif ans == "e":
+            _open_path(xlsx_path)
+        elif ans == "k":
+            _open_path(day_dir)
 
 
 def _print_console_summary(data: Dict[str, Any], xlsx_path: Path, eml_path: Path) -> None:
@@ -261,7 +439,7 @@ def _print_console_summary(data: Dict[str, Any], xlsx_path: Path, eml_path: Path
         return f"₺{v:,.0f}".replace(",", ".")
 
     print("\n" + "=" * 68)
-    print(f"  {data['mode_tr'].upper()} SATIŞ RAPORU HAZIR  ({data['period_label']})")
+    print(_ansi(f"  {data['mode_tr'].upper()} SATIŞ RAPORU HAZIR  ({data['period_label']})", "1;32"))
     print("=" * 68)
     print(f"  Toplam Net Ciro (KDV H.) : {tl(data['tot_net'])}  ({data['tot_qty']:,.0f} adet)")
     print(f"  Toplam Ciro (KDV Dahil)  : {tl(data['tot_gross'])}")
@@ -273,11 +451,11 @@ def _print_console_summary(data: Dict[str, Any], xlsx_path: Path, eml_path: Path
     print(f"  Excel       : {xlsx_path}")
     print(f"  Mail Taslak : {eml_path}")
     for msg in data.get("missing_sources", []):
-        print(f"  [UYARI]     : {msg}")
+        print(_ansi(f"  [UYARI]     : {msg}", "33"))
     print("=" * 68 + "\n")
 
 
-def run_daily(root_dir: Path, date_arg: Optional[str], open_exp: bool) -> int:
+def run_daily(root_dir: Path, date_arg: Optional[str], open_exp: bool, interactive: bool = False) -> int:
     try:
         config = load_config(root_dir)
     except ConfigError as exc:
@@ -294,13 +472,22 @@ def run_daily(root_dir: Path, date_arg: Optional[str], open_exp: bool) -> int:
             target_list = moved_dates
         else:
             latest = db.get_latest_date(prefer_raw=True)
-            target_list = [latest] if latest else []
+            if not latest:
+                target_list = []
+            elif interactive:
+                target_list = _prompt_empty_inbox(db, latest)
+                if not target_list:
+                    return 0
+            else:
+                target_list = [latest]
 
         if not target_list:
             print("[HATA] Raporlanacak veri bulunamadı. Ham Excel dosyalarını 'Ham/' klasörüne veya 'Ay/Gün/Ham/' içine bırakın.")
             return 1
 
         last_day_dir: Optional[Path] = None
+        last_xlsx_path: Optional[Path] = None
+        last_eml_path: Optional[Path] = None
         for target_str in target_list:
             d_end = dt.date.fromisoformat(target_str)
             d_prev = d_end - dt.timedelta(days=1)
@@ -309,6 +496,20 @@ def run_daily(root_dir: Path, date_arg: Optional[str], open_exp: bool) -> int:
             (day_dir / "Ham").mkdir(parents=True, exist_ok=True)
 
             data = build_report_data("daily", d_end.isoformat(), d_end.isoformat(), d_prev.isoformat(), d_prev.isoformat(), db, config)
+
+            if interactive and data.get("missing_sources"):
+                if not _prompt_missing_sources(data):
+                    return 0
+
+            if interactive:
+                recompute = False
+                if _prompt_new_1p_skus(root_dir, day_dir, data, db, config):
+                    recompute = True
+                if _prompt_unmatched_srp(data, db):
+                    recompute = True
+                if recompute:
+                    data = build_report_data("daily", d_end.isoformat(), d_end.isoformat(), d_prev.isoformat(), d_prev.isoformat(), db, config)
+
             stem = f"Gunluk_Satis_Raporu_{d_end.isoformat()}"
             xlsx_path = day_dir / f"{stem}.xlsx"
             eml_path = day_dir / f"{stem}_Mail_Taslak.eml"
@@ -318,8 +519,12 @@ def run_daily(root_dir: Path, date_arg: Optional[str], open_exp: bool) -> int:
             generate_email_outputs(data, config, xlsx_path, eml_path, html_path)
             _print_console_summary(data, xlsx_path, eml_path)
             last_day_dir = day_dir
+            last_xlsx_path = xlsx_path
+            last_eml_path = eml_path
 
-        if last_day_dir is not None:
+        if interactive and last_day_dir is not None and last_xlsx_path is not None and last_eml_path is not None:
+            _prompt_post_report_actions(last_xlsx_path, last_eml_path, last_day_dir)
+        elif last_day_dir is not None:
             _open_folder_if_requested(last_day_dir, open_exp)
         return 0
     finally:
@@ -426,6 +631,7 @@ def main() -> int:
     p_d = sub.add_parser("daily", help="Günlük rapor oluştur")
     p_d.add_argument("--date", default=None, help="Rapor tarihi (YYYY-MM-DD)")
     p_d.add_argument("--open-explorer", action="store_true")
+    p_d.add_argument("--interactive", action="store_true", help="Etkileşimli kullanıcı soruları ve hızlı aksiyon menüsü")
 
     sub.add_parser("doctor", help="Sistem, config, SQLite ve SRP sağlık kontrolü")
 
@@ -439,7 +645,7 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.cmd == "daily":
-        return run_daily(root_dir, args.date, args.open_explorer)
+        return run_daily(root_dir, args.date, args.open_explorer, interactive=args.interactive)
     if args.cmd == "doctor":
         return run_doctor(root_dir)
     if args.cmd == "seed-legacy":

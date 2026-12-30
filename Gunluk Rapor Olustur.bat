@@ -1,32 +1,16 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
-echo.
-echo === Gunluk Satis Raporu Olusturuluyor ===
-echo.
-py -3 -V >nul 2>nul
-if %errorlevel%==0 (
-    py -3 "%~dp0_sistem\cli.py" daily --open-explorer
-    goto :done
-)
-python -V >nul 2>nul
-if %errorlevel%==0 (
-    python "%~dp0_sistem\cli.py" daily --open-explorer
-    goto :done
-)
-echo [HATA] Python 3 bulunamadi!
-echo Lutfen https://www.python.org/downloads/ adresinden Python 3 kurun
-echo (kurulumda "Add Python to PATH" kutusunu isaretleyin).
-pause
-exit /b 1
 
-:done
-if errorlevel 1 (
-    echo.
-    echo [HATA] Rapor olusturulurken bir sorun olustu. Yukaridaki mesaji kontrol edin.
-    pause
-    exit /b 1
+set "PS_EXE=powershell.exe"
+where pwsh >nul 2>nul
+if %errorlevel%==0 set "PS_EXE=pwsh.exe"
+
+where wt >nul 2>nul
+if %errorlevel%==0 (
+    start "" wt.exe -d "%~dp0" --title "Argos" %PS_EXE% -NoProfile -ExecutionPolicy Bypass -File "%~dp0_sistem\run_daily.ps1" %*
+    exit /b 0
 )
-echo.
-echo Islem tamamlandi. Cikis icin bir tusa basin...
-pause >nul
+
+%PS_EXE% -NoProfile -ExecutionPolicy Bypass -File "%~dp0_sistem\run_daily.ps1" %*
+exit /b %errorlevel%
