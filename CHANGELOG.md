@@ -2,6 +2,10 @@
 
 Format: `MAJOR.MINOR.PATCH`
 
+## v1.5.1 — 2026-12-30
+- **`Gunluk Rapor Olustur.bat` Yol Kaçış Düzeltmesi:** `%~dp0` sonundaki `\` karakterinin `wt.exe -d "%~dp0"` içinde `\"` kaçış hatası üretmesi giderildi; `--` ayırıcı ve göreceli `_sistem\run_daily.ps1` yolu kullanıldı.
+- **`_sistem/run_daily.ps1` UTF-8 BOM:** Windows PowerShell 5.1'de Türkçe karakterlerin ve kutu çizgilerinin doğru okunması için UTF-8 BOM eklendi.
+
 ## v1.5.0 — 2026-12-30
 - **Modern PowerShell Çalıştırıcı (`_sistem/run_daily.ps1` + `Gunluk Rapor Olustur.bat`):** Windows Terminal (`wt.exe`) + PowerShell (`pwsh.exe` / `powershell.exe`) üzerinden UTF-8, ANSI renkli ve modern kutulu çalıştırma arayüzüne geçildi.
 - **Akıllı Etkileşimli Akış (`cli.py daily --interactive`):**
