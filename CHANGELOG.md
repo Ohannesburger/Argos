@@ -2,6 +2,11 @@
 
 Format: `MAJOR.MINOR.PATCH`
 
+## v1.4.2 — 2026-12-30
+- **HeroUI Tasarım Güncellemesi (Excel & Mail):**
+  - `xlsx_engine.py` & `report_excel.py`: 59 stil indeksi korunarak HeroUI Zinc/Light paleti (`#18181B` banner, `#F4F4F5` açık tablo başlıkları, `#FFFFFF` KPI kartları, `#E4E4E7` ince ızgara, soft durum/grup dolguları) uygulandı.
+  - `report_email.py`: `#F4F4F5` dış zemin, `12px` yuvarlak köşeli kart, üst renk şeritli 4 KPI kartı, pill (`9999px`) rozetler ve ferah tablo tipografisiyle Outlook & Gmail uyumlu HeroUI arayüzüne geçirildi.
+
 ## v1.4.1 — 2026-12-28
 - **`sku_aliases` Tablosu & Stok Raporu Eşleştirmesi:** SQLite `sku_aliases` tablosu eklendi; `match_srp_with_method()` içinde `SKU` → `Alias` (HB 1P kodu, barkod, üretici kodu) → `Üretici Kodu` → `Model Kodu` (normalize kök) sırasıyla eşleşme sağlanıyor.
 - **`Case 4U` SRP Hariç Tutma:** `build_srp_comparison()` varsayılan olarak `Case 4U` satırlarını SRP eşleştirmesinden atlar (`skip_brands=("case 4u", "case4u")`).

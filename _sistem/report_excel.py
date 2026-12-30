@@ -495,7 +495,7 @@ def _tr_upper(text: str) -> str:
 
 
 def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
-    sh = wb.add_sheet("01_Yonetici_Ozeti", freeze_row=0, show_gridlines=False, tab_color="1B365D")
+    sh = wb.add_sheet("01_Yonetici_Ozeti", freeze_row=0, show_gridlines=False, tab_color="18181B")
     total_cols = 12
     prefix = _tr_upper(data.get("report_title_prefix") or "Argos")
     title = f"{prefix}  |  {data['mode_tr'].upper()} E-TİCARET SATIŞ RAPORU"
@@ -513,9 +513,9 @@ def _write_exec_summary_sheet(wb: WorkbookWriter, data: Dict[str, Any]) -> None:
         r += 1
 
     # 4 KPI karti (her biri 3 sutun)
-    sh.set_row_height(r, 17)
-    sh.set_row_height(r + 1, 28)
-    sh.set_row_height(r + 2, 18)
+    sh.set_row_height(r, 18)
+    sh.set_row_height(r + 1, 30)
+    sh.set_row_height(r + 2, 19)
     delta_txt = ""
     if data["delta_net"] is not None:
         delta_txt = f"  •  {data['prev_label']}: {_fmt_pct_tr(data['delta_net'], signed=True)}"

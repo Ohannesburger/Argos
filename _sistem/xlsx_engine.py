@@ -284,63 +284,63 @@ def _build_styles_xml() -> str:
     <numFmt numFmtId="168" formatCode="+0.0%;-0.0%;0.0%"/>
   </numFmts>
   <fonts count="13">
-    <font><sz val="9.5"/><color rgb="FF1E293B"/><name val="Segoe UI"/></font>
+    <font><sz val="9.5"/><color rgb="FF18181B"/><name val="Segoe UI"/></font>
     <font><b/><sz val="15"/><color rgb="FFFFFFFF"/><name val="Segoe UI"/></font>
-    <font><sz val="9.5"/><color rgb="FFD9E2EC"/><name val="Segoe UI"/></font>
-    <font><b/><sz val="10.5"/><color rgb="FF1B365D"/><name val="Segoe UI"/></font>
-    <font><b/><sz val="9"/><color rgb="FFFFFFFF"/><name val="Segoe UI"/></font>
-    <font><b/><sz val="9.5"/><color rgb="FF0F172A"/><name val="Segoe UI"/></font>
-    <font><sz val="9"/><color rgb="FF94A3B8"/><name val="Segoe UI"/></font>
-    <font><b/><sz val="9.5"/><color rgb="FFB91C1C"/><name val="Segoe UI"/></font>
-    <font><b/><sz val="9.5"/><color rgb="FF15803D"/><name val="Segoe UI"/></font>
-    <font><b/><sz val="8.5"/><color rgb="FF475569"/><name val="Segoe UI"/></font>
-    <font><b/><sz val="14"/><color rgb="FF1B365D"/><name val="Segoe UI"/></font>
-    <font><sz val="8.5"/><color rgb="FF64748B"/><name val="Segoe UI"/></font>
-    <font><b/><sz val="9.5"/><color rgb="FF92400E"/><name val="Segoe UI"/></font>
+    <font><sz val="9.5"/><color rgb="FFA1A1AA"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="10.5"/><color rgb="FF18181B"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="9"/><color rgb="FF3F3F46"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="9.5"/><color rgb="FF18181B"/><name val="Segoe UI"/></font>
+    <font><sz val="9"/><color rgb="FFA1A1AA"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="9.5"/><color rgb="FFDC2626"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="9.5"/><color rgb="FF047857"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="8.5"/><color rgb="FF71717A"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="15"/><color rgb="FF18181B"/><name val="Segoe UI"/></font>
+    <font><sz val="8.5"/><color rgb="FF71717A"/><name val="Segoe UI"/></font>
+    <font><b/><sz val="9.5"/><color rgb="FFB45309"/><name val="Segoe UI"/></font>
   </fonts>
   <fills count="13">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF1B365D"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF2C5282"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFD9E2EC"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF0F4F8"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF18181B"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF4F4F5"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFAFAFA"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFAFAFA"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF4F4F5"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFDBEAFE"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFEFF6FF"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF4F4F5"/></patternFill></fill>
   </fills>
   <borders count="5">
     <border><left/><right/><top/><bottom/><diagonal/></border>
     <border>
-      <left style="thin"><color rgb="FFE2E8F0"/></left>
-      <right style="thin"><color rgb="FFE2E8F0"/></right>
-      <top style="thin"><color rgb="FFE2E8F0"/></top>
-      <bottom style="thin"><color rgb="FFE2E8F0"/></bottom>
+      <left style="thin"><color rgb="FFE4E4E7"/></left>
+      <right style="thin"><color rgb="FFE4E4E7"/></right>
+      <top style="thin"><color rgb="FFE4E4E7"/></top>
+      <bottom style="thin"><color rgb="FFE4E4E7"/></bottom>
       <diagonal/>
     </border>
     <border>
-      <left style="thin"><color rgb="FFCBD5E1"/></left>
-      <right style="thin"><color rgb="FFCBD5E1"/></right>
-      <top style="medium"><color rgb="FF1B365D"/></top>
-      <bottom style="double"><color rgb="FF1B365D"/></bottom>
+      <left style="thin"><color rgb="FFE4E4E7"/></left>
+      <right style="thin"><color rgb="FFE4E4E7"/></right>
+      <top style="medium"><color rgb="FF18181B"/></top>
+      <bottom style="double"><color rgb="FF18181B"/></bottom>
       <diagonal/>
     </border>
     <border>
-      <left style="thin"><color rgb="FFCBD5E1"/></left>
-      <right style="thin"><color rgb="FFCBD5E1"/></right>
-      <top style="thin"><color rgb="FFCBD5E1"/></top>
-      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+      <left style="thin"><color rgb="FFD4D4D8"/></left>
+      <right style="thin"><color rgb="FFD4D4D8"/></right>
+      <top style="thin"><color rgb="FFD4D4D8"/></top>
+      <bottom style="thin"><color rgb="FFD4D4D8"/></bottom>
       <diagonal/>
     </border>
     <border>
-      <left style="thin"><color rgb="FF94A3B8"/></left>
-      <right style="thin"><color rgb="FF94A3B8"/></right>
-      <top style="thin"><color rgb="FF94A3B8"/></top>
-      <bottom style="thin"><color rgb="FF94A3B8"/></bottom>
+      <left style="thin"><color rgb="FFD4D4D8"/></left>
+      <right style="thin"><color rgb="FFD4D4D8"/></right>
+      <top style="thin"><color rgb="FFD4D4D8"/></top>
+      <bottom style="thin"><color rgb="FFD4D4D8"/></bottom>
       <diagonal/>
     </border>
   </borders>
@@ -506,12 +506,12 @@ class SheetBuilder:
         c_end = max(total_cols, 6)
         self.write(1, 1, title, ST_TITLE)
         self.merge(1, 1, 1, c_end, ST_TITLE)
-        self.set_row_height(1, 30)
+        self.set_row_height(1, 32)
 
         self.write(2, 1, subtitle, ST_SUBTITLE)
         self.merge(2, 1, 2, c_end, ST_SUBTITLE)
-        self.set_row_height(2, 19)
-        self.set_row_height(3, 8)
+        self.set_row_height(2, 20)
+        self.set_row_height(3, 10)
         return 4
 
     def write_section_header(self, row: int, title: str, total_cols: int) -> int:
